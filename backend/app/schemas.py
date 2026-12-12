@@ -80,6 +80,14 @@ class CreatorInput(Input):
     uid: str = Field(pattern=r'^[0-9]{1,32}$')
     name: Name
     followers: Count = 0
+    avatar_url: str = Field(default='', max_length=2048)
+    signature: str = ''
+    archive_count: int = Field(default=0, ge=0, le=9223372036854775807)
+    total_likes: int = Field(default=0, ge=0, le=9223372036854775807)
+    official_role: int = Field(default=0, ge=0, le=2147483647)
+    official_title: str = ''
+    official_description: str = ''
+    official_type: int = Field(default=-1, ge=-1, le=2147483647)
     category_ids: list[UUID] = Field(default_factory=list, max_length=100)
 
     @field_validator('uid')

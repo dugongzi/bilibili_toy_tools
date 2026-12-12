@@ -31,7 +31,14 @@ async def read_creator(uid):
     data = await fetch_data('/x/web-interface/card', {'mid': uid})
     try:
         card = data['card']
-        result = CreatorInput(uid=str(card['mid']), name=card['name'], followers=card['fans'])
+        official = card.get('Official') or {}
+        result = CreatorInput(
+            uid=str(card['mid']), name=card['name'], followers=card['fans'],
+            avatar_url=card.get('face') or '', signature=card.get('sign') or '',
+            archive_count=data.get('archive_count', 0), total_likes=data.get('like_num', 0),
+            official_role=official.get('role', 0), official_title=official.get('title') or '',
+            official_description=official.get('desc') or '', official_type=official.get('type', -1),
+        )
         if result.uid != uid:
             raise ValueError('UID mismatch')
         return result

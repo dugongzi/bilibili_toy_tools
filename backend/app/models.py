@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Table, Column, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Table, Text, Column, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -42,7 +42,18 @@ class Session(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class WorkCreator(Identity, Versioned, Base):
+class CreatorProfile:
+    avatar_url: Mapped[str] = mapped_column(String(2048), default='')
+    signature: Mapped[str] = mapped_column(Text, default='')
+    archive_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    total_likes: Mapped[int] = mapped_column(BigInteger, default=0)
+    official_role: Mapped[int] = mapped_column(Integer, default=0)
+    official_title: Mapped[str] = mapped_column(Text, default='')
+    official_description: Mapped[str] = mapped_column(Text, default='')
+    official_type: Mapped[int] = mapped_column(Integer, default=-1)
+
+
+class WorkCreator(Identity, Versioned, CreatorProfile, Base):
     __tablename__ = 'work_creators'
     __table_args__ = (UniqueConstraint('user_id', 'uid'), UniqueConstraint('id', 'user_id', name='uq_work_creators_id_user_id'), CheckConstraint('followers >= 0'))
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id'), index=True)
@@ -100,7 +111,7 @@ benchmark_creator_categories = Table(
 )
 
 
-class BenchmarkCreator(Identity, Versioned, Base):
+class BenchmarkCreator(Identity, Versioned, CreatorProfile, Base):
     __tablename__ = 'benchmark_creators'
     __table_args__ = (CheckConstraint('followers >= 0'),)
     uid: Mapped[str] = mapped_column(String(32), unique=True)

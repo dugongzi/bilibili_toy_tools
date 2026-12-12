@@ -174,7 +174,7 @@ async def create_creator(space: Space, payload: CreatorInput, actor: Actor, db: 
     existing = await db.scalar(statement)
     if existing:
         return encode(existing)
-    row = model(uid=payload.uid, name=payload.name, followers=payload.followers)
+    row = model(**payload.model_dump(exclude={'category_ids'}))
     if space == 'work':
         row.user_id = actor.id
     else:
@@ -228,7 +228,8 @@ async def sync_creator(space: Space, identity: UUID, version: Annotated[int, Que
             if space == 'work':
                 values['user_id'] = actor.id
             db.add(model(**values))
-    row.name, row.followers = profile.name, profile.followers
+    for key, value in profile.model_dump(exclude={'uid', 'category_ids'}).items():
+        setattr(row, key, value)
     if space == 'benchmark':
         row.updated_by, row.updated_by_name = actor.id, actor.name
     row.version += 1
@@ -350,13 +351,19 @@ async def preview_work_video(payload: VideoLinkImport, actor: Actor):
 async def import_work_video(payload: VideoLinkImport, actor: Actor, db: DB):
     profile, video = await bili_service.read_video_with_creator(payload.input)
     await import_lock(db, f'work:creator:{actor.id}:{profile.uid}')
-    creator = await db.scalar(select(WorkCreator).where(WorkCreator.user_id == actor.id, WorkCreator.uid == profile.uid))
+    creator = await db.scalar(select(WorkCreator).where(WorkCreator.user_id == actor.id, WorkCreator.uid == profile.uid).with_for_update())
     if creator is None:
-        creator = WorkCreator(user_id=actor.id, uid=profile.uid, name=profile.name, followers=profile.followers)
+        creator = WorkCreator(user_id=actor.id, **profile.model_dump(exclude={'category_ids'}))
         db.add(creator)
         await db.flush()
+    else:
+        for key, value in profile.model_dump(exclude={'uid', 'name', 'category_ids'}).items():
+            setattr(creator, key, value)
+        creator.version += 1
     video.creator_id = creator.id
-    return await create_video('work', video, actor, db)
+    result = await create_video('work', video, actor, db)
+    await db.commit()
+    return result
 
 
 @router.get('/api/{space}/videos/{identity}')
