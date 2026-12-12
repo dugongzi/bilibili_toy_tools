@@ -9,16 +9,19 @@ export type VideoTask = ({ id?: string; version?: number } & ({
 }))
 
 export interface WorkCreator extends CreatorProfile {
-  id: string; version: number; uid: string; name: string; initials: string; followers: number; updatedAt: string; color: string
+  id: string; version: number; uid: string; name: string; initials: string; followers: number; updatedAt: string; color: string; categoryIds: string[]
 }
 export interface DemoVideo extends VideoProfile {
   id: string; version: number; creatorId: string; bvid: string; uid: string; title: string; category: string;
-  views: number; publishedAt: string; tasks: VideoTask[]
+  views: number; publishedAt: string; tasks: VideoTask[]; categoryIds: string[]
 }
 export interface ParsedDemoVideo {
   video: VideoProfile & { bvid: string; title: string; category: string; views: number; publishedAt: string }
   creator: CreatorProfile & { uid: string; name: string; followers: number }
 }
+export interface WorkCategory { id: string; name: string; version: number }
+export const creatorCategories = ref<WorkCategory[]>([])
+export const videoCategories = ref<WorkCategory[]>([])
 export const creators = ref<WorkCreator[]>([])
 export const videos = ref<DemoVideo[]>([])
 export const loading = ref(false)
@@ -29,6 +32,8 @@ watch(() => currentUser.value.id, () => {
   generation++
   creators.value = []
   videos.value = []
+  creatorCategories.value = []
+  videoCategories.value = []
   loadError.value = ''
   loading.value = false
 }, { flush: 'sync' })
@@ -51,15 +56,17 @@ export async function loadWorkData() {
   loading.value = true
   loadError.value = ''
   try {
-    const [creatorRows, videoRows] = await Promise.all([allRecords('/work/creators'), allRecords('/work/videos')])
+    const [creatorRows, videoRows, creatorCategoryRows, videoCategoryRows] = await Promise.all([allRecords('/work/creators'), allRecords('/work/videos'), allRecords('/work/categories?kind=creator'), allRecords('/work/categories?kind=video')])
     const taskRows = await Promise.all(videoRows.map(video => allRecords(`/work/videos/${video.id}/tasks`)))
     if (run !== generation || currentUser.value.id !== owner) return
     const nextCreators = creatorRows.map(row => ({ ...creatorProfile(row), id: row.id, version: row.version, uid: row.uid!, name: row.name!,
-      initials: Array.from(row.name!)[0] ?? '', followers: row.followers!, updatedAt: row.updatedAt!, color: '#f8e4ec' }))
+      initials: Array.from(row.name!)[0] ?? '', followers: row.followers!, updatedAt: row.updatedAt!, color: '#f8e4ec', categoryIds: row.categoryIds ?? [] }))
     const uids = new Map(nextCreators.map(creator => [creator.id, creator.uid]))
     const nextVideos = videoRows.map((row, index) => ({ ...videoProfile(row), id: row.id, version: row.version, creatorId: row.creatorId!, bvid: row.bvid!,
       uid: uids.get(row.creatorId!) ?? '', title: row.title!, category: row.category!, views: row.views!, publishedAt: row.publishedAt!,
-      tasks: taskRows[index]!.map(taskFromRecord) }))
+      tasks: taskRows[index]!.map(taskFromRecord), categoryIds: row.categoryIds ?? [] }))
+    creatorCategories.value = creatorCategoryRows.map(row => ({ id: row.id, name: row.name!, version: row.version }))
+    videoCategories.value = videoCategoryRows.map(row => ({ id: row.id, name: row.name!, version: row.version }))
     creators.value = nextCreators
     videos.value = nextVideos
   } catch (cause) {
@@ -80,8 +87,8 @@ export async function refreshWorkData() {
 export async function importWorkCreator(uid: string) {
   await saveRecord('/work/creators/import', { uid }, false)
 }
-export async function renameWorkCreator(creator: WorkCreator, name: string) {
-  await saveRecord(`/work/creators/${creator.id}`, { version: creator.version, name, followers: creator.followers }, true)
+export async function renameWorkCreator(creator: WorkCreator, name: string, categoryIds: string[] = creator.categoryIds) {
+  await saveRecord(`/work/creators/${creator.id}`, { version: creator.version, name, followers: creator.followers, category_ids: categoryIds }, true)
 }
 export async function deleteWorkCreator(creator: WorkCreator) {
   await request(`/work/creators/${creator.id}?version=${creator.version}`, 'DELETE')
@@ -96,8 +103,8 @@ export async function previewWorkVideo(input: string): Promise<ParsedDemoVideo> 
 export async function importWorkVideo(input: string) {
   return saveRecord('/work/videos/import-link', { input }, false)
 }
-export async function updateWorkVideo(video: DemoVideo, title: string, category: string) {
-  await saveRecord(`/work/videos/${video.id}`, { version: video.version, title, category }, true)
+export async function updateWorkVideo(video: DemoVideo, title: string, category: string, categoryIds: string[] = video.categoryIds) {
+  await saveRecord(`/work/videos/${video.id}`, { version: video.version, title, category, category_ids: categoryIds }, true)
 }
 export async function deleteWorkVideo(video: DemoVideo) {
   await request(`/work/videos/${video.id}?version=${video.version}`, 'DELETE')

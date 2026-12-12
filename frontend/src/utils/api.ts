@@ -175,7 +175,7 @@ export const statLabels: Record<string, string> = { aid: 'AV 号', view: '播放
   reply: '评论', favorite: '收藏', coin: '投币', share: '分享', now_rank: '当前排名', his_rank: '历史排名',
   dislike: '点踩', evaluation: '评价', vt: 'vt' }
 export interface RecordModel extends Partial<CreatorProfile>, Partial<VideoProfile> {
-  id: string; version: number; name?: string; uid?: string; followers?: number;
+  id: string; version: number; name?: string; uid?: string; followers?: number; associated_count?: number;
   creatorId?: string; bvid?: string; title?: string; category?: string; views?: number; likes?: number;
   publishedAt?: string; categoryIds?: string[]; createdBy?: string; createdByName?: string;
   updatedByName?: string; createdAt?: string; updatedAt?: string; kind?: string; intro?: string;
@@ -193,9 +193,10 @@ function fromWire(row: WireRecord): RecordModel {
     createdAt: row.created_at, updatedAt: row.updated_at, skillName: row.skill_name, skillDescription: row.skill_description }
 }
 export interface PageResult { items: RecordModel[]; total: number; page: number; pageSize: number }
-export async function listRecords(path: string, page = 1): Promise<PageResult> {
+export async function listRecords(path: string, page = 1, parameters: Record<string, string | number> = {}): Promise<PageResult> {
   const separator = path.includes('?') ? '&' : '?'
-  const result = await request<{ items: WireRecord[]; total: number; page: number; page_size: number }>(`${path}${separator}page=${page}&page_size=50`)
+  const query = new URLSearchParams({ page: String(page), page_size: '50', ...Object.fromEntries(Object.entries(parameters).map(([key, value]) => [key, String(value)])) })
+  const result = await request<{ items: WireRecord[]; total: number; page: number; page_size: number }>(`${path}${separator}${query}`)
   return { items: result.items.map(fromWire), total: result.total, page: result.page, pageSize: result.page_size }
 }
 export async function allRecords(path: string): Promise<RecordModel[]> {
