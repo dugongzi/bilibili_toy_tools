@@ -1,0 +1,222 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { RouterLink } from 'vue-router'
+import { creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, importWorkCreator, renameWorkCreator, deleteWorkCreator, syncWorkLatestVideos } from '../utils/demo'
+import { parseCreatorUid } from '../utils/benchmark'
+
+const busy = ref(false)
+async function operate(action: () => Promise<void>) {
+  if (busy.value || loading.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await action()
+    closeDialogs()
+    await loadWorkData()
+  } catch (cause) {
+    error.value = errorMessage(cause)
+  } finally { busy.value = false }
+}
+
+const showImport = ref(false)
+const form = reactive({ link: '' })
+const error = ref('')
+const notice = ref('')
+const editingUid = ref<string | null>(null)
+const deletingUid = ref<string | null>(null)
+const editName = ref('')
+const selectedCreator = computed(() => creators.value.find(creator => creator.uid === deletingUid.value))
+const videoCounts = computed(() => new Map(creators.value.map((creator) => [creator.uid, videos.value.filter((video) => video.uid === creator.uid).length])))
+
+function openImport() {
+  form.link = ''
+  error.value = ''
+  showImport.value = true
+}
+
+async function importCreator() {
+  let uid: string
+  try { uid = parseCreatorUid(form.link) } catch (cause) {
+    error.value = errorMessage(cause)
+    return
+  }
+  await operate(async () => {
+    await importWorkCreator(uid)
+    notice.value = `UID ${uid} 已导入，重复导入会返回已有账号。`
+  })
+}
+
+function closeDialogs() {
+  showImport.value = false
+  editingUid.value = null
+  deletingUid.value = null
+  error.value = ''
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && !busy.value) closeDialogs()
+}
+
+onMounted(() => { window.addEventListener('keydown', onKeydown); void refreshWorkData() })
+onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+
+function openEdit(uid: string, name: string) {
+  editingUid.value = uid
+  editName.value = name
+  error.value = ''
+}
+
+async function saveName() {
+  const name = editName.value.trim()
+  if (!name) {
+    error.value = '请输入显示名称。'
+    return
+  }
+  const creator = creators.value.find(item => item.uid === editingUid.value)
+  if (!creator) return
+  await operate(async () => {
+    await renameWorkCreator(creator, name)
+    notice.value = '显示名称已更新。'
+  })
+}
+
+async function deleteCreator() {
+  const creator = selectedCreator.value
+  if (!creator) return
+  await operate(async () => {
+    await deleteWorkCreator(creator)
+    notice.value = 'UP 主及其关联视频、任务已删除。'
+  })
+}
+
+async function syncCreator(uid: string, name: string) {
+  const creator = creators.value.find(item => item.uid === uid)
+  if (!creator) return
+  await operate(async () => {
+    await syncWorkLatestVideos(creator)
+    notice.value = `${name} 最新视频已同步。`
+  })
+}
+</script>
+
+<template>
+  <main class="accounts-page">
+    <header class="page-heading">
+      <div><h1>账号管理</h1><p>管理当前账号的 UP 主与最新视频</p></div>
+      <button class="primary-button" type="button" :disabled="loading || busy" @click="openImport">＋ 导入 UP 主</button>
+    </header>
+    <p v-if="loading || busy" role="status">{{ busy ? '正在处理，请稍候…' : '正在加载…' }}</p>
+    <div v-if="loadError || error" class="storage-error" role="alert">{{ loadError || error }} <button :disabled="loading || busy" @click="closeDialogs(); refreshWorkData()">刷新数据</button></div>
+    <fieldset :disabled="loading || busy" style="border: 0; padding: 0; margin: 0">
+    <div v-if="notice" class="notice" role="status"><span>{{ notice }}</span><button type="button" aria-label="关闭提示" @click="notice = ''">×</button></div>
+    <section class="account-grid" aria-label="UP 主列表">
+      <article v-for="creator in creators" :key="creator.uid" class="account-card">
+        <div class="card-heading">
+          <span class="avatar" :style="{ background: creator.color }">{{ creator.initials }}</span>
+          <div class="creator-name"><h2>{{ creator.name }}</h2><p>{{ creator.uid.startsWith('demo-') ? 'UID 待解析' : `UID ${creator.uid}` }}</p></div>
+
+        </div>
+        <div class="stats">
+          <div><strong>{{ creator.followers.toLocaleString('zh-CN') }}</strong><span>粉丝数</span></div>
+          <div><strong>{{ videoCounts.get(creator.uid) ?? 0 }}</strong><span>视频数</span></div>
+        </div>
+        <p class="sync-time"><span class="sync-dot"></span>最近更新 <time>{{ new Date(creator.updatedAt).toLocaleString('zh-CN') }}</time></p>
+        <div class="card-actions">
+          <RouterLink class="text-button" :to="`/videos?up=${creator.uid}`">查看视频 <span>↗</span></RouterLink>
+          <button class="text-button sync-button" type="button" @click="syncCreator(creator.uid, creator.name)">同步最新视频</button>
+          <button class="text-button sync-button" type="button" @click="openEdit(creator.uid, creator.name)">编辑</button>
+          <button class="text-button" type="button" @click="deletingUid = creator.uid">删除</button>
+        </div>
+      </article>
+      <div v-if="!loading && !loadError && creators.length === 0" class="empty-state"><span class="empty-icon">♙</span><h2>还没有导入 UP 主</h2><p>导入一个账号后，即可在这里查看同步信息。</p><button class="text-button" type="button" @click="openImport">导入 UP 主</button></div>
+    </section>
+    <div v-if="showImport" class="modal-backdrop" @click.self="showImport = false">
+      <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+        <header class="dialog-heading"><div><h2 id="dialog-title">导入 UP 主</h2><p>粘贴 UP 主链接，导入账号数据。</p></div><button class="close-button" type="button" aria-label="关闭" @click="showImport = false">×</button></header>
+        <form @submit.prevent="importCreator">
+          <label for="creator-link">UP 主链接</label>
+          <input id="creator-link" v-model="form.link" type="text" autocomplete="off" placeholder="https://space.bilibili.com/数字UID">
+          <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+          <p class="demo-hint">仅支持 UP 主主页链接，暂不支持分享短链。确认后由服务端读取账号资料。</p>
+          <footer class="dialog-actions"><button class="secondary-button" type="button" @click="showImport = false">取消</button><button class="primary-button" type="submit">确认导入</button></footer>
+        </form>
+      </section>
+    </div>
+    <div v-if="editingUid !== null" class="modal-backdrop" @click.self="closeDialogs">
+      <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+        <button v-if="error" type="button" @click="closeDialogs(); refreshWorkData()">刷新数据并重新编辑</button>
+        <header class="dialog-heading"><h2 id="edit-title">编辑显示名称</h2><button class="close-button" type="button" aria-label="关闭" @click="closeDialogs">×</button></header>
+        <form @submit.prevent="saveName">
+          <label for="creator-name">显示名称</label>
+          <input id="creator-name" v-model="editName" type="text" autocomplete="off">
+          <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+          <footer class="dialog-actions"><button class="secondary-button" type="button" @click="closeDialogs">取消</button><button class="primary-button" type="submit">确认</button></footer>
+        </form>
+      </section>
+    </div>
+    <div v-if="selectedCreator" class="modal-backdrop" @click.self="closeDialogs">
+      <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-description">
+        <header class="dialog-heading"><h2 id="delete-title">删除 UP 主</h2><button class="close-button" type="button" aria-label="关闭" @click="closeDialogs">×</button></header>
+        <p id="delete-description" class="delete-description">确认删除 {{ selectedCreator.name }}？其关联的 {{ videoCounts.get(selectedCreator.uid) ?? 0 }} 条视频也将被删除。</p>
+        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+        <footer class="dialog-actions"><button v-if="error" class="secondary-button" type="button" @click="closeDialogs(); refreshWorkData()">刷新数据</button><button class="secondary-button" type="button" @click="closeDialogs">取消</button><button class="primary-button" type="button" @click="deleteCreator">确认删除</button></footer>
+      </section>
+    </div>
+    </fieldset>
+  </main>
+</template>
+
+<style scoped>
+.accounts-page { max-width: 1560px; margin: 0 auto; }
+h1, h2, p { margin: 0; }
+.page-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 24px; }
+h1 { color: #383d4b; font-size: 24px; font-weight: 650; letter-spacing: -.5px; }
+.page-heading p { margin-top: 7px; color: #969ba7; font-size: 12px; }
+button, input { font: inherit; }
+.primary-button, .secondary-button { min-height: 36px; border: 0; border-radius: 7px; padding: 0 15px; cursor: pointer; font-size: 11px; }
+.primary-button { color: white; background: #e77d9d; box-shadow: 0 4px 10px #e77d9d26; }
+.primary-button:hover { background: #db6c8f; }
+.secondary-button { color: #717989; background: #f4f5f8; }
+.account-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.account-card { min-width: 0; padding: 21px; border: 1px solid #eceef3; border-radius: 11px; background: #fff; }
+.card-heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.avatar { display: grid; flex: none; width: 46px; height: 46px; place-items: center; border-radius: 13px; color: #9d6d82; font-size: 19px; font-weight: 600; }
+.creator-name { min-width: 0; }
+.creator-name h2 { overflow: hidden; color: #444957; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.creator-name p { margin-top: 5px; color: #a2a8b4; font-size: 10px; }
+.demo-badge { flex: none; margin-left: auto; padding: 4px 7px; border-radius: 5px; color: #c57893; background: #fff0f5; font-size: 9px; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; margin-top: 21px; padding: 15px 0; border-top: 1px solid #f1f2f5; border-bottom: 1px solid #f1f2f5; }
+.stats div { display: flex; flex-direction: column; gap: 5px; }
+.stats div + div { padding-left: 20px; border-left: 1px solid #f0f1f5; }
+.stats strong { color: #424756; font-size: 17px; font-weight: 600; }
+.stats span, .sync-time { color: #9ba1ae; font-size: 10px; }
+.sync-time { display: flex; align-items: center; gap: 7px; margin-top: 15px; }
+.sync-time time { margin-left: auto; color: #777f8e; }
+.sync-dot { width: 6px; height: 6px; border-radius: 50%; background: #8bceb1; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 8px 12px; justify-content: space-between; align-items: center; margin-top: 16px; padding-top: 13px; border-top: 1px solid #f1f2f5; }
+.text-button { border: 0; padding: 4px 0; color: #df7897; background: transparent; text-decoration: none; font-size: 10px; cursor: pointer; }
+.sync-button { color: #858c9a; }
+.notice { display: flex; align-items: center; justify-content: space-between; margin: -7px 0 17px; padding: 10px 13px; border: 1px solid #e5f2eb; border-radius: 7px; color: #56886c; background: #f5fbf7; font-size: 11px; }
+.storage-error { margin: 0 0 17px; padding: 10px 13px; border: 1px solid #f1c9ce; border-radius: 7px; color: #a94455; background: #fff5f5; font-size: 11px; }
+.delete-description { color: #717989; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.notice button, .close-button { border: 0; color: #8c93a0; background: transparent; cursor: pointer; font-size: 18px; line-height: 1; }
+.empty-state { grid-column: 1 / -1; display: flex; min-height: 300px; align-items: center; flex-direction: column; justify-content: center; border: 1px solid #eceef3; border-radius: 11px; background: white; text-align: center; }
+.empty-icon { margin-bottom: 12px; color: #d5a5b8; font-size: 30px; }
+.empty-state h2 { color: #747e8f; font-size: 14px; font-weight: 500; }
+.empty-state p { margin: 8px 0 14px; color: #aab0bc; font-size: 11px; }
+.modal-backdrop { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; padding: 20px; background: #26253270; }
+.dialog { width: min(100%, 420px); padding: 23px; border: 1px solid #f0edf1; border-radius: 12px; background: white; box-shadow: 0 20px 60px #17151e24; }
+.dialog-heading { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 22px; }
+.dialog-heading h2 { color: #3e4351; font-size: 16px; font-weight: 600; }
+.dialog-heading p { margin-top: 6px; color: #9ca2ae; font-size: 10px; }
+.dialog form { display: flex; flex-direction: column; }
+.dialog label { margin: 13px 0 7px; color: #555b69; font-size: 11px; }
+.dialog input { width: 100%; box-sizing: border-box; min-height: 39px; padding: 0 11px; border: 1px solid #e8eaf0; border-radius: 6px; outline: none; color: #4b5060; font-size: 11px; }
+.dialog input:focus { border-color: #e79ab1; box-shadow: 0 0 0 3px #fceef3; }
+.dialog input::placeholder { color: #b6bbc5; }
+.form-error { margin-top: 10px; color: #d45f76; font-size: 10px; }
+.demo-hint { margin-top: 13px; color: #a4aab6; font-size: 10px; line-height: 1.6; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 23px; }
+@media (max-width: 980px) { .account-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .page-heading { align-items: flex-start; } h1 { font-size: 22px; } .account-grid { grid-template-columns: 1fr; gap: 12px; } .account-card { padding: 18px; } }
+</style>

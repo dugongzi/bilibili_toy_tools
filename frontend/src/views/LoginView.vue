@@ -1,15 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { login } from '../utils/auth'
+import { apiMode } from '../utils/api'
 
-/**
- * 后端未接入前的登录页：
- * 管理员账号硬编码在仓库根目录 .env 中（ADMIN_EMAIL / ADMIN_PASSWORD），
- * 在此做纯前端校验，登录态仅保存在浏览器本地。
- */
-const ADMIN_ACCOUNT = (import.meta.env.ADMIN_EMAIL ?? '').trim().toLowerCase()
-const ADMIN_SECRET = import.meta.env.ADMIN_PASSWORD ?? ''
-
-const STORAGE_KEY = 'bilitoy_admin_session'
+const router = useRouter()
 
 const email = ref('')
 const password = ref('')
@@ -18,13 +13,6 @@ const remember = ref(true)
 const loading = ref(false)
 const error = ref('')
 const shake = ref(false)
-
-const loggedIn = ref(
-  Boolean(localStorage.getItem(STORAGE_KEY) ?? sessionStorage.getItem(STORAGE_KEY)),
-)
-const currentEmail = ref(
-  localStorage.getItem(STORAGE_KEY) ?? sessionStorage.getItem(STORAGE_KEY) ?? '',
-)
 
 const canSubmit = computed(
   () => email.value.trim() !== '' && password.value !== '' && !loading.value,
@@ -39,69 +27,23 @@ async function handleSubmit() {
 
   error.value = ''
   loading.value = true
-  // 模拟请求耗时，接入后端后替换为真实接口调用
-  await new Promise((resolve) => setTimeout(resolve, 650))
-
-  const ok =
-    email.value.trim().toLowerCase() === ADMIN_ACCOUNT && password.value === ADMIN_SECRET
-
-  loading.value = false
-
-  if (!ok) {
-    error.value = '邮箱或密码不正确，请重新输入'
+  try {
+    await login(email.value, password.value, remember.value)
+    password.value = ''
+    await router.replace('/dashboard')
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '登录失败'
     shake.value = true
     setTimeout(() => (shake.value = false), 450)
-    return
+  } finally {
+    loading.value = false
   }
-
-  const account = email.value.trim()
-  loggedIn.value = true
-  currentEmail.value = account
-  password.value = ''
-
-  if (remember.value) {
-    localStorage.setItem(STORAGE_KEY, account)
-    sessionStorage.removeItem(STORAGE_KEY)
-  } else {
-    sessionStorage.setItem(STORAGE_KEY, account)
-    localStorage.removeItem(STORAGE_KEY)
-  }
-}
-
-function handleLogout() {
-  loggedIn.value = false
-  currentEmail.value = ''
-  localStorage.removeItem(STORAGE_KEY)
-  sessionStorage.removeItem(STORAGE_KEY)
-  email.value = ''
-  password.value = ''
 }
 </script>
 
 <template>
-  <!-- 已登录：占位控制台，后续替换为后台首页 -->
-  <div v-if="loggedIn" class="auth-page auth-page--plain">
-    <div class="placeholder-card">
-      <div class="placeholder-badge">
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path
-            d="M20 6 9 17l-5-5"
-            stroke="currentColor"
-            stroke-width="2.4"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </div>
-      <h2>登录成功</h2>
-      <p>当前账号：{{ currentEmail }}</p>
-      <p class="placeholder-tip">后台控制台页面正在设计中，敬请期待。</p>
-      <button type="button" class="ghost-btn" @click="handleLogout">退出登录</button>
-    </div>
-  </div>
-
   <!-- 登录页 -->
-  <div v-else class="auth-page">
+  <div class="auth-page">
     <aside class="brand-panel">
       <div class="glow glow--pink"></div>
       <div class="glow glow--blue"></div>
@@ -143,7 +85,7 @@ function handleLogout() {
       <div class="login-card" :class="{ shake }">
         <header class="card-head">
           <h2>欢迎回来</h2>
-          <p>请使用管理员账号登录后台</p>
+          <p>{{ apiMode ? '请使用服务端已启用的账号登录' : '本地演示模式，请使用演示账号登录' }}</p>
         </header>
 
         <form novalidate @submit.prevent="handleSubmit">
@@ -729,81 +671,9 @@ form {
   background: rgba(251, 114, 153, 0.1);
 }
 
-/* ---------- 登录成功占位页 ---------- */
-.auth-page--plain {
-  place-items: center;
-  background:
-    radial-gradient(60% 50% at 50% 0%, rgba(251, 114, 153, 0.14) 0%, transparent 70%),
-    #f4f5f7;
-}
-
-.placeholder-card {
-  width: min(420px, calc(100vw - 48px));
-  padding: 40px 32px;
-  text-align: center;
-  border-radius: 20px;
-  background: #fff;
-  box-shadow: 0 20px 50px -30px rgba(24, 25, 28, 0.35);
-}
-
-.placeholder-badge {
-  display: grid;
-  place-items: center;
-  width: 56px;
-  height: 56px;
-  margin: 0 auto 18px;
-  border-radius: 50%;
-  color: #fff;
-  background: linear-gradient(140deg, var(--pink), #ff9db8);
-  box-shadow: 0 10px 24px -10px rgba(251, 114, 153, 0.9);
-}
-
-.placeholder-badge svg {
-  width: 26px;
-  height: 26px;
-}
-
-.placeholder-card h2 {
-  margin: 0;
-  font-size: 22px;
-  color: var(--ink);
-}
-
-.placeholder-card p {
-  margin: 10px 0 0;
-  font-size: 14px;
-  color: var(--ink-soft);
-}
-
-.placeholder-card .placeholder-tip {
-  font-size: 13px;
-  color: #9aa0a8;
-}
-
-.ghost-btn {
-  margin-top: 26px;
-  padding: 10px 26px;
-  border: 1.5px solid var(--line);
-  border-radius: 10px;
-  font-size: 14px;
-  color: var(--ink-soft);
-  background: #fff;
-  cursor: pointer;
-  transition:
-    border-color 0.2s,
-    color 0.2s,
-    background 0.2s;
-}
-
-.ghost-btn:hover {
-  border-color: var(--pink);
-  color: var(--pink-deep);
-  background: rgba(251, 114, 153, 0.06);
-}
-
 /* ---------- 响应式 ---------- */
 @media (max-width: 960px) {
-  .auth-page:not(.auth-page--plain) {
+  .auth-page {
     flex-direction: column;
   }
 
