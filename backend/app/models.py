@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Table, Text, Column, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, JSON, String, Table, Text, Column, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -62,7 +62,23 @@ class WorkCreator(Identity, Versioned, CreatorProfile, Base):
     followers: Mapped[int] = mapped_column(default=0)
 
 
-class WorkVideo(Identity, Versioned, Base):
+class VideoProfile:
+    cover_url: Mapped[str] = mapped_column(String(2048), default='')
+    description: Mapped[str] = mapped_column(Text, default='')
+    duration: Mapped[int] = mapped_column(Integer, default=0)
+    owner_uid: Mapped[str] = mapped_column(String(32), default='')
+    owner_name: Mapped[str] = mapped_column(String(200), default='')
+    owner_avatar_url: Mapped[str] = mapped_column(String(2048), default='')
+    owner: Mapped[dict] = mapped_column(JSON, default=dict)
+    danmaku: Mapped[int] = mapped_column(BigInteger, default=0)
+    reply: Mapped[int] = mapped_column(BigInteger, default=0)
+    favorite: Mapped[int] = mapped_column(BigInteger, default=0)
+    coin: Mapped[int] = mapped_column(BigInteger, default=0)
+    share: Mapped[int] = mapped_column(BigInteger, default=0)
+    stat: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class WorkVideo(Identity, Versioned, VideoProfile, Base):
     __tablename__ = 'work_videos'
     __table_args__ = (
         UniqueConstraint('user_id', 'bvid'),
@@ -75,6 +91,7 @@ class WorkVideo(Identity, Versioned, Base):
     title: Mapped[str] = mapped_column(String(500))
     category: Mapped[str] = mapped_column(String(120), default='未分类')
     views: Mapped[int] = mapped_column(default=0)
+    likes: Mapped[int] = mapped_column(default=0)
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -131,12 +148,13 @@ class BenchmarkCategory(Identity, Versioned, Base):
     updated_by: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id'))
 
 
-class BenchmarkVideo(Identity, Versioned, Base):
+class BenchmarkVideo(Identity, Versioned, VideoProfile, Base):
     __tablename__ = 'benchmark_videos'
     __table_args__ = (CheckConstraint('views >= 0'), CheckConstraint('likes >= 0'))
     creator_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('benchmark_creators.id', ondelete='CASCADE'), index=True)
     bvid: Mapped[str] = mapped_column(String(12), unique=True)
     title: Mapped[str] = mapped_column(String(500))
+    category: Mapped[str] = mapped_column(String(120), default='未分类')
     views: Mapped[int] = mapped_column(default=0)
     likes: Mapped[int] = mapped_column(default=0)
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

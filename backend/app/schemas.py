@@ -1,7 +1,7 @@
 import re
 import unicodedata
 from datetime import datetime, timezone
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 from urllib.parse import urlsplit
 
@@ -144,6 +144,19 @@ class VideoInput(Input):
     views: Count = 0
     likes: Count = 0
     published_at: datetime
+    cover_url: str = Field(default='', max_length=2048)
+    description: str = ''
+    duration: int = Field(default=0, ge=0, le=2147483647)
+    owner_uid: str = Field(default='', max_length=32, pattern=r'^[0-9]*$')
+    owner_name: str = Field(default='', max_length=200)
+    owner_avatar_url: str = Field(default='', max_length=2048)
+    owner: dict[str, Any] = Field(default_factory=dict)
+    danmaku: int = Field(default=0, ge=0, le=9223372036854775807)
+    reply: int = Field(default=0, ge=0, le=9223372036854775807)
+    favorite: int = Field(default=0, ge=0, le=9223372036854775807)
+    coin: int = Field(default=0, ge=0, le=9223372036854775807)
+    share: int = Field(default=0, ge=0, le=9223372036854775807)
+    stat: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator('published_at')
     @classmethod
@@ -155,6 +168,9 @@ class VideoInput(Input):
 
 class VideoUpdate(VideoInput):
     version: int = Field(ge=1)
+    creator_id: UUID = Field(default=None)
+    bvid: str = Field(default=None, pattern=r'^BV[a-zA-Z0-9]{10}$')
+    published_at: datetime = Field(default=None)
 
 
 class LinkInput(Input):

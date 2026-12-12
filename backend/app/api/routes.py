@@ -1,10 +1,18 @@
+import asyncio
+import json
 import secrets
+from contextlib import suppress
 from datetime import timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
+from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
+from app.db import SessionLocal
 from sqlalchemy import func, select
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from app.auth import Actor, Admin, COOKIE, DB, check_password, current_user, hash_password, token_hash
@@ -199,14 +207,69 @@ async def import_creator(space: Space, payload: CreatorImport, actor: Actor, db:
 
 
 @router.post('/api/{space}/creators/{identity}/sync')
-async def sync_creator(space: Space, identity: UUID, version: Annotated[int, Query(ge=1)], request: Request, actor: Actor, db: DB):
+async def sync_creator(space: Space, identity: UUID, version: Annotated[int, Query(ge=1)], request: Request, actor: Actor, db: DB, stream: bool = False, limit: Annotated[int, Query(ge=1, le=1000)] = 5):
     row = await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, identity, actor)
     version_check(row, version)
     creator_id, uid = row.id, row.uid
     db.expunge(row)
     await db.rollback()
-    profile = await bili_service.read_creator(uid)
-    videos = await bili_service.read_latest_videos(uid, creator_id)
+    if stream:
+        async def events():
+            queue = asyncio.Queue()
+
+            async def produce():
+                async with SessionLocal() as session:
+                    state = {'done': 0, 'total': None, 'limit': limit}
+
+                    async def report(event):
+                        state.update({key: event[key] for key in ('done', 'total') if key in event})
+                        await queue.put(event)
+
+                    try:
+                        await report({'stage': 'start', **state})
+                        videos = await bili_service.read_latest_videos(uid, creator_id, report, limit=limit)
+                        await report({'stage': 'write', **state})
+                        result = await write_synced_videos(space, identity, version, request, session, videos)
+                        await report({'stage': 'complete', **state, 'synced_count': result['synced_count'], 'result': result})
+                    except asyncio.CancelledError:
+                        await session.rollback()
+                        raise
+                    except Exception as exc:
+                        with suppress(Exception):
+                            await session.rollback()
+                        if isinstance(exc, HTTPException):
+                            status, message = exc.status_code, str(exc.detail)
+                        elif isinstance(exc, IntegrityError):
+                            status, message = 409, '记录已存在或关联数据已发生变化，请刷新后重试'
+                        elif isinstance(exc, DBAPIError):
+                            status, message = 503, '数据库暂不可用，请稍后重试'
+                        else:
+                            status, message = 500, '同步失败，请稍后重试'
+                        await report({'stage': 'error', **state, 'status': status, 'message': message})
+                    finally:
+                        await queue.put(None)
+
+            task = asyncio.create_task(produce())
+            try:
+                while True:
+                    event = await queue.get()
+                    if event is None:
+                        break
+                    yield f'data: {json.dumps(jsonable_encoder(event), ensure_ascii=False)}\n\n'
+            finally:
+                task.cancel()
+                with CancelScope(shield=True):
+                    with suppress(asyncio.CancelledError):
+                        await task
+
+        return StreamingResponse(events(), media_type='text/event-stream', headers={
+            'Cache-Control': 'no-cache, no-store', 'X-Accel-Buffering': 'no',
+        })
+    videos = await bili_service.read_latest_videos(uid, creator_id, limit=limit)
+    return await write_synced_videos(space, identity, version, request, db, videos)
+
+
+async def write_synced_videos(space, identity, version, request, db, videos):
     actor = await current_user(request, db)
     row = await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, identity, actor, True)
     version_check(row, version)
@@ -217,7 +280,7 @@ async def sync_creator(space: Space, identity: UUID, version: Annotated[int, Que
         if space == 'work':
             statement = statement.where(model.user_id == actor.id)
         existing = await db.scalar(statement.with_for_update())
-        values = video.model_dump(exclude={'likes'} if space == 'work' else {'category'})
+        values = video.model_dump()
         if existing:
             if existing.creator_id != row.id:
                 raise HTTPException(409, '视频已关联其他账号')
@@ -228,12 +291,11 @@ async def sync_creator(space: Space, identity: UUID, version: Annotated[int, Que
             if space == 'work':
                 values['user_id'] = actor.id
             db.add(model(**values))
-    for key, value in profile.model_dump(exclude={'uid', 'category_ids'}).items():
-        setattr(row, key, value)
     if space == 'benchmark':
         row.updated_by, row.updated_by_name = actor.id, actor.name
     row.version += 1
-    return await finish(db, row)
+    result = await finish(db, row)
+    return {**result, 'synced_count': len(videos)}
 
 
 @router.get('/api/{space}/creators/{identity}')
@@ -316,7 +378,7 @@ async def create_video(space: Space, payload: VideoInput, actor: Actor, db: DB):
         if existing.creator_id != payload.creator_id:
             raise HTTPException(409, '该视频已关联其他 UP 主')
         return encode(existing)
-    values = payload.model_dump(exclude={'likes'} if space == 'work' else {'category'})
+    values = payload.model_dump()
     if space == 'work':
         values['user_id'] = actor.id
     row = model(**values)
@@ -344,7 +406,7 @@ async def import_video(space: Space, payload: VideoImport, actor: Actor, db: DB)
 async def preview_work_video(payload: VideoLinkImport, actor: Actor):
     profile, video = await bili_service.read_video_with_creator(payload.input)
     return {'creator': profile.model_dump(exclude={'category_ids'}),
-            'video': video.model_dump(exclude={'creator_id', 'likes'})}
+            'video': video.model_dump(exclude={'creator_id'})}
 
 
 @router.post('/api/work/videos/import-link')
@@ -375,8 +437,9 @@ async def get_video(space: Space, identity: UUID, actor: Actor, db: DB):
 async def update_video(space: Space, identity: UUID, payload: VideoUpdate, actor: Actor, db: DB):
     row = await lookup(db, WorkVideo if space == 'work' else BenchmarkVideo, identity, actor, True)
     version_check(row, payload.version)
-    await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, payload.creator_id, actor, True)
-    values = payload.model_dump(exclude={'version', 'likes'} if space == 'work' else {'version', 'category'})
+    if 'creator_id' in payload.model_fields_set:
+        await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, payload.creator_id, actor, True)
+    values = payload.model_dump(exclude={'version'}, exclude_unset=True)
     for key, value in values.items():
         setattr(row, key, value)
     row.version += 1
