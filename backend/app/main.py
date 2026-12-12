@@ -1,5 +1,4 @@
 import asyncio
-import sys
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -14,8 +13,9 @@ from app.auth import bootstrap_admin
 from app.config import settings
 from app.db import engine
 
-if sys.platform == 'win32':
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+def selector_loop_factory():
+    return asyncio.SelectorEventLoop()
 
 
 @asynccontextmanager
