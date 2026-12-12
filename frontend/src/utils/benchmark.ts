@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { currentUser } from './auth'
-import { allRecords, creatorProfile, request, saveRecord, type CreatorProfile, type RecordModel } from './api'
+import { allRecords, creatorProfile, request, saveRecord, streamSync, type SyncProgress, videoProfile, type VideoProfile, type CreatorProfile, type RecordModel } from './api'
 
 export interface BenchmarkCreator extends CreatorProfile {
   id: string
@@ -14,7 +14,7 @@ export interface BenchmarkCreator extends CreatorProfile {
   createdAt: string
 }
 export interface BenchmarkCategory { id: string; name: string; version: number }
-export interface BenchmarkVideo { id: string; bvid: string; uid: string; title: string; views: number; likes: number; publishedAt: string }
+export interface BenchmarkVideo extends VideoProfile { id: string; bvid: string; uid: string; title: string; category: string; views: number; publishedAt: string }
 
 export const benchmarkCreators = ref<BenchmarkCreator[]>([])
 export const benchmarkCategories = ref<BenchmarkCategory[]>([])
@@ -47,8 +47,8 @@ export async function loadBenchmarkData() {
   benchmarkCreators.value = creators.map(creatorFromRecord)
   benchmarkCategories.value = categories.map(row => ({ id: row.id, name: row.name!, version: row.version }))
   const uids = new Map(creators.map(row => [row.id, row.uid!]))
-  benchmarkVideos.value = videos.map(row => ({ id: row.id, bvid: row.bvid!, uid: uids.get(row.creatorId!) ?? '',
-    title: row.title!, views: row.views!, likes: row.likes!, publishedAt: row.publishedAt! }))
+  benchmarkVideos.value = videos.map(row => ({ ...videoProfile(row), id: row.id, bvid: row.bvid!, category: row.category ?? '未分类', uid: uids.get(row.creatorId!) ?? '',
+    title: row.title!, views: row.views!, publishedAt: row.publishedAt! }))
 }
 function findCreator(uid: string) {
   const creator = benchmarkCreators.value.find(item => item.uid === uid)
@@ -71,9 +71,9 @@ export async function deleteBenchmarkCreator(uid: string) {
   const creator = findCreator(uid)
   await request(`/benchmark/creators/${creator.id}?version=${creator.version}`, 'DELETE')
 }
-export async function syncBenchmarkCreator(uid: string) {
+export async function syncBenchmarkCreator(uid: string, limit: number, onProgress: (progress: SyncProgress) => void, signal?: AbortSignal) {
   const creator = findCreator(uid)
-  await request(`/benchmark/creators/${creator.id}/sync?version=${creator.version}`, 'POST')
+  return streamSync(`/benchmark/creators/${creator.id}/sync?version=${creator.version}&limit=${limit}`, onProgress, signal)
 }
 export async function importBenchmarkVideo(uid: string, bvid: string) {
   await saveRecord('/benchmark/videos/import', { creator_id: findCreator(uid).id, bvid }, false)

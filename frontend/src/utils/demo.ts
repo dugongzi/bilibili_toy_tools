@@ -1,6 +1,6 @@
 import { ref, watch } from 'vue'
 import { currentUser } from './auth'
-import { allRecords, ApiError, creatorProfile, request, saveRecord, type CreatorProfile, type RecordModel } from './api'
+import { allRecords, ApiError, creatorProfile, request, saveRecord, streamSync, type SyncProgress, videoProfile, type VideoProfile, type CreatorProfile, type RecordModel } from './api'
 
 export type VideoTask = ({ id?: string; version?: number } & ({
   kind: 'qwen-office'; title: string; intro: string; instruction: string; skillName: string; skillDescription: string
@@ -11,12 +11,12 @@ export type VideoTask = ({ id?: string; version?: number } & ({
 export interface WorkCreator extends CreatorProfile {
   id: string; version: number; uid: string; name: string; initials: string; followers: number; updatedAt: string; color: string
 }
-export interface DemoVideo {
+export interface DemoVideo extends VideoProfile {
   id: string; version: number; creatorId: string; bvid: string; uid: string; title: string; category: string;
   views: number; publishedAt: string; tasks: VideoTask[]
 }
 export interface ParsedDemoVideo {
-  video: { bvid: string; title: string; category: string; views: number; publishedAt: string }
+  video: VideoProfile & { bvid: string; title: string; category: string; views: number; publishedAt: string }
   creator: CreatorProfile & { uid: string; name: string; followers: number }
 }
 export const creators = ref<WorkCreator[]>([])
@@ -57,7 +57,7 @@ export async function loadWorkData() {
     const nextCreators = creatorRows.map(row => ({ ...creatorProfile(row), id: row.id, version: row.version, uid: row.uid!, name: row.name!,
       initials: Array.from(row.name!)[0] ?? '', followers: row.followers!, updatedAt: row.updatedAt!, color: '#f8e4ec' }))
     const uids = new Map(nextCreators.map(creator => [creator.id, creator.uid]))
-    const nextVideos = videoRows.map((row, index) => ({ id: row.id, version: row.version, creatorId: row.creatorId!, bvid: row.bvid!,
+    const nextVideos = videoRows.map((row, index) => ({ ...videoProfile(row), id: row.id, version: row.version, creatorId: row.creatorId!, bvid: row.bvid!,
       uid: uids.get(row.creatorId!) ?? '', title: row.title!, category: row.category!, views: row.views!, publishedAt: row.publishedAt!,
       tasks: taskRows[index]!.map(taskFromRecord) }))
     creators.value = nextCreators
@@ -86,19 +86,18 @@ export async function renameWorkCreator(creator: WorkCreator, name: string) {
 export async function deleteWorkCreator(creator: WorkCreator) {
   await request(`/work/creators/${creator.id}?version=${creator.version}`, 'DELETE')
 }
-export async function syncWorkLatestVideos(creator: WorkCreator) {
-  await request(`/work/creators/${creator.id}/sync?version=${creator.version}`, 'POST')
+export async function syncWorkLatestVideos(creator: WorkCreator, limit: number, onProgress: (progress: SyncProgress) => void, signal?: AbortSignal) {
+  return streamSync(`/work/creators/${creator.id}/sync?version=${creator.version}&limit=${limit}`, onProgress, signal)
 }
 export async function previewWorkVideo(input: string): Promise<ParsedDemoVideo> {
-  const result = await request<{ creator: ParsedDemoVideo['creator']; video: { bvid: string; title: string; category: string; views: number; published_at: string } }>('/work/videos/preview', 'POST', { input })
+  const result = await request<{ creator: ParsedDemoVideo['creator']; video: VideoProfile & { bvid: string; title: string; category: string; views: number; published_at: string } }>('/work/videos/preview', 'POST', { input })
   return { creator: result.creator, video: { ...result.video, publishedAt: result.video.published_at } }
 }
 export async function importWorkVideo(input: string) {
   return saveRecord('/work/videos/import-link', { input }, false)
 }
 export async function updateWorkVideo(video: DemoVideo, title: string, category: string) {
-  await saveRecord(`/work/videos/${video.id}`, { version: video.version, creator_id: video.creatorId, bvid: video.bvid,
-    title, category, views: video.views, published_at: video.publishedAt }, true)
+  await saveRecord(`/work/videos/${video.id}`, { version: video.version, title, category }, true)
 }
 export async function deleteWorkVideo(video: DemoVideo) {
   await request(`/work/videos/${video.id}?version=${video.version}`, 'DELETE')

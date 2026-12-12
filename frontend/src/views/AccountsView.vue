@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { syncProgressText, type SyncProgress } from '../utils/api'
 import { RouterLink } from 'vue-router'
 import { creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, importWorkCreator, renameWorkCreator, deleteWorkCreator, syncWorkLatestVideos } from '../utils/demo'
 import { parseCreatorUid } from '../utils/benchmark'
 
 const busy = ref(false)
+const syncEvents = ref<SyncProgress[]>([])
+const syncingName = ref('')
+let syncController: AbortController | undefined
+onBeforeUnmount(() => syncController?.abort())
 const failedAvatars = ref<Record<string, string>>({})
 async function operate(action: () => Promise<void>) {
   if (busy.value || loading.value) return
@@ -48,6 +53,7 @@ async function importCreator() {
 }
 
 function closeDialogs() {
+  syncUid.value = null
   showImport.value = false
   editingUid.value = null
   deletingUid.value = null
@@ -85,12 +91,33 @@ async function deleteCreator() {
   })
 }
 
-async function syncCreator(uid: string, name: string) {
-  const creator = creators.value.find(item => item.uid === uid)
-  if (!creator) return
+const syncUid = ref<string | null>(null)
+const syncLimit = ref(5)
+function openSync(uid: string) {
+  syncUid.value = uid
+  syncLimit.value = 5
+  error.value = ''
+}
+async function syncCreator() {
+  const creator = creators.value.find(item => item.uid === syncUid.value)
+  if (!creator || !Number.isInteger(syncLimit.value) || syncLimit.value < 1 || syncLimit.value > 1000) {
+    error.value = '请输入 1–1000 之间的整数。'
+    return
+  }
+  const name = creator.name
+  const limit = syncLimit.value
   await operate(async () => {
-    await syncWorkLatestVideos(creator)
-    notice.value = `${name} 最新视频已同步。`
+    syncingName.value = name
+    syncEvents.value = []
+    notice.value = ''
+    const controller = new AbortController()
+    syncController = controller
+    try {
+      syncUid.value = null
+      const count = await syncWorkLatestVideos(creator, limit, event => syncEvents.value.push(event), controller.signal)
+      if (controller.signal.aborted) throw new Error('同步已中止')
+      notice.value = `${name} 已同步 ${count} 条视频。`
+    } finally { syncController = undefined }
   })
 }
 </script>
@@ -101,7 +128,11 @@ async function syncCreator(uid: string, name: string) {
       <div><h1>账号管理</h1><p>管理当前账号的 UP 主与最新视频</p></div>
       <button class="primary-button" type="button" :disabled="loading || busy" @click="openImport">＋ 导入 UP 主</button>
     </header>
-    <p v-if="loading || busy" role="status">{{ busy ? '正在处理，请稍候…' : '正在加载…' }}</p>
+    <p v-if="loading || (busy && !syncController)" role="status">{{ busy ? '正在处理，请稍候…' : '正在加载…' }}</p>
+    <section v-if="syncingName" class="notice sync-progress" aria-label="同步进度">
+      <div><strong>{{ syncingName }} · 同步进度</strong><p v-if="busy">离开页面会中止同步，已提交的数据会保留。</p><ol role="log" aria-live="polite"><li v-for="(event, index) in syncEvents" :key="index">{{ syncProgressText(event) }}</li></ol></div>
+      <button type="button" :disabled="busy" @click="syncingName = ''; syncEvents = []">关闭</button>
+    </section>
     <div v-if="loadError || error" class="storage-error" role="alert">{{ loadError || error }} <button :disabled="loading || busy" @click="closeDialogs(); refreshWorkData()">刷新数据</button></div>
     <fieldset :disabled="loading || busy" style="border: 0; padding: 0; margin: 0">
     <div v-if="notice" class="notice" role="status"><span>{{ notice }}</span><button type="button" aria-label="关闭提示" @click="notice = ''">×</button></div>
@@ -123,13 +154,25 @@ async function syncCreator(uid: string, name: string) {
         <p class="sync-time"><span class="sync-dot"></span>最近更新 <time>{{ new Date(creator.updatedAt).toLocaleString('zh-CN') }}</time></p>
         <div class="card-actions">
           <RouterLink class="text-button" :to="`/videos?up=${creator.uid}`">查看视频 <span>↗</span></RouterLink>
-          <button class="text-button sync-button" type="button" @click="syncCreator(creator.uid, creator.name)">同步最新视频</button>
+          <button class="text-button sync-button" type="button" @click="openSync(creator.uid)">视频同步配置</button>
           <button class="text-button sync-button" type="button" @click="openEdit(creator.uid, creator.name)">编辑</button>
           <button class="text-button" type="button" @click="deletingUid = creator.uid">删除</button>
         </div>
       </article>
       <div v-if="!loading && !loadError && creators.length === 0" class="empty-state"><span class="empty-icon">♙</span><h2>还没有导入 UP 主</h2><p>导入一个账号后，即可在这里查看同步信息。</p><button class="text-button" type="button" @click="openImport">导入 UP 主</button></div>
     </section>
+    <div v-if="syncUid !== null" class="modal-backdrop">
+      <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="sync-title">
+        <header class="dialog-heading"><div><h2 id="sync-title">视频同步配置</h2><p>{{ creators.find(item => item.uid === syncUid)?.name }}</p></div><button class="close-button" type="button" aria-label="关闭视频同步配置" @click="syncUid = null">×</button></header>
+        <form @submit.prevent="syncCreator">
+          <label for="sync-limit">本次同步数量</label>
+          <input id="sync-limit" v-model.number="syncLimit" type="number" min="1" max="1000" step="1" required :disabled="busy">
+          <p class="demo-hint">默认 5 条，可输入 1–1000 的整数。仅同步最新视频，不更新账号资料。实际数量以可获取的视频为准，无视频时同步 0 条。</p>
+          <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+          <footer class="dialog-actions"><button class="secondary-button" type="button" @click="syncUid = null">取消</button><button class="primary-button" type="submit" :disabled="busy">开始同步</button></footer>
+        </form>
+      </section>
+    </div>
     <div v-if="showImport" class="modal-backdrop">
       <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <header class="dialog-heading"><div><h2 id="dialog-title">导入 UP 主</h2><p>粘贴 UP 主链接，导入账号数据。</p></div><button class="close-button" type="button" aria-label="关闭" @click="showImport = false">×</button></header>
@@ -168,6 +211,11 @@ async function syncCreator(uid: string, name: string) {
 
 <style scoped>
 .accounts-page { max-width: 1560px; margin: 0 auto; }
+.sync-progress { margin: 0 0 17px; align-items: flex-start; overflow-wrap: anywhere; }
+.sync-progress ol { margin: 10px 0 0; padding-left: 20px; line-height: 1.8; }
+.sync-progress p { margin-top: 6px; }
+.sync-progress button { font: inherit; }
+.sync-progress button:disabled { opacity: .5; cursor: not-allowed; }
 h1, h2, p { margin: 0; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 24px; }
 h1 { color: #383d4b; font-size: 24px; font-weight: 650; letter-spacing: -.5px; }

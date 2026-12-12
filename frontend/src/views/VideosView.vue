@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { formatDuration, videoStatistics, displayStat, statLabels, syncProgressText, type SyncProgress } from '../utils/api'
 import { useRoute, useRouter } from 'vue-router'
 import { creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, previewWorkVideo, importWorkVideo, syncWorkLatestVideos, updateWorkVideo, replaceWorkTasks, deleteWorkVideo } from '../utils/demo'
 import type { DemoVideo, ParsedDemoVideo, VideoTask } from '../utils/demo'
 
+const failedImages = ref<Record<string, boolean>>({})
 const busy = ref(false)
+const syncEvents = ref<SyncProgress[]>([])
+const syncingName = ref('')
+let syncController: AbortController | undefined
+onBeforeUnmount(() => syncController?.abort())
 async function operate(action: () => Promise<void>, target = error) {
   if (busy.value || loading.value) return
   busy.value = true
@@ -63,14 +69,34 @@ async function addVideo() {
   })
 }
 
+const showSync = ref(false)
+const syncLimit = ref(5)
+function openSync() {
+  syncLimit.value = 5
+  error.value = ''
+  showSync.value = true
+}
 async function syncLatestVideos() {
   const creator = selectedCreator.value
-  if (!creator) return
+  if (!creator || !Number.isInteger(syncLimit.value) || syncLimit.value < 1 || syncLimit.value > 1000) {
+    error.value = '请输入 1–1000 之间的整数。'
+    return
+  }
+  const limit = syncLimit.value
   await operate(async () => {
-    await syncWorkLatestVideos(creator)
+    syncingName.value = creator.name
+    syncEvents.value = []
+    notice.value = ''
+    const controller = new AbortController()
+    syncController = controller
+    try {
+      showSync.value = false
+      const count = await syncWorkLatestVideos(creator, limit, event => syncEvents.value.push(event), controller.signal)
+      if (controller.signal.aborted) throw new Error('同步已中止')
+      notice.value = `${creator.name} 已同步 ${count} 条视频。`
+    } finally { syncController = undefined }
     await loadWorkData()
     search.value = ''
-    notice.value = `${creator.name} 最新视频已同步。`
   })
 }
 
@@ -191,7 +217,9 @@ function skillMarkdown(task: Extract<VideoTask, { kind: 'qwen-office' }>) {
 }
 
 function closeOnEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || busy.value) return
+  if (event.key !== 'Escape') return
+  if (menuVideo.value) { closeVideoMenu(); return }
+  if (busy.value) return
   if (deletingVideo.value) deletingVideo.value = null
   else if (editingVideo.value) editingVideo.value = null
   else if (selectedVideo.value) selectedVideo.value = null
@@ -225,12 +253,52 @@ const filteredVideos = computed(() => {
   })
 })
 const creatorNames = computed(() => new Map(creators.value.map((creator) => [creator.uid, creator.name])))
+const menuVideo = ref<DemoVideo | null>(null)
+const videoMenu = ref<HTMLDivElement | null>(null)
+function closeVideoMenu() {
+  videoMenu.value?.hidePopover()
+  menuVideo.value = null
+}
+async function toggleVideoMenu(video: DemoVideo, event: MouseEvent) {
+  if (busy.value || loading.value) return
+  const wasOpen = menuVideo.value?.id === video.id
+  closeVideoMenu()
+  if (wasOpen) return
+  const rect = (event.currentTarget as HTMLButtonElement).getBoundingClientRect()
+  menuVideo.value = video
+  await nextTick()
+  const menu = videoMenu.value
+  if (!menu || menuVideo.value?.id !== video.id) return
+  menu.showPopover()
+  menu.style.left = `${Math.max(8, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`
+  menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - menu.offsetHeight - 8))}px`
+}
+function closeMenuOutside(event: MouseEvent) {
+  const target = event.target as Element
+  if (!target.closest('[aria-controls="work-video-menu"]') && !videoMenu.value?.contains(target)) closeVideoMenu()
+}
+watch([filteredVideos, search, selectedUid, sortBy, () => route.fullPath, busy, loading], closeVideoMenu)
+onMounted(() => {
+  window.addEventListener('click', closeMenuOutside)
+  window.addEventListener('scroll', closeVideoMenu, true)
+  window.addEventListener('resize', closeVideoMenu)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('click', closeMenuOutside)
+  window.removeEventListener('scroll', closeVideoMenu, true)
+  window.removeEventListener('resize', closeVideoMenu)
+})
 </script>
 
 <template>
   <main class="videos-page">
     <header class="page-heading"><div><h1>视频管理</h1><p>管理当前账号的视频，可按 UP 主或标题、BV 号筛选</p></div><button class="primary-button" type="button" :disabled="loading || busy" @click="openAdd">＋ 添加视频</button></header>
-    <p v-if="loading || busy" role="status">{{ busy ? '正在处理，请稍候…' : '正在加载…' }}</p>
+    <p v-if="loading || (busy && !syncController)" role="status">{{ busy ? '正在处理，请稍候…' : '正在加载…' }}</p>
+    <section v-if="syncingName" class="notice sync-progress" aria-label="同步进度">
+      <strong>{{ syncingName }} · 同步进度</strong><p v-if="busy">离开页面会中止同步，已提交的数据会保留。</p>
+      <ol role="log" aria-live="polite"><li v-for="(event, index) in syncEvents" :key="index">{{ syncProgressText(event) }}</li></ol>
+      <button type="button" class="secondary-button" :disabled="busy" @click="syncingName = ''; syncEvents = []">关闭</button>
+    </section>
     <p v-if="loadError || error || editorError" class="form-error" role="alert">{{ loadError || error || editorError }} <button :disabled="loading || busy" @click="refresh">刷新数据</button></p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <fieldset :disabled="loading || busy" style="border: 0; margin: 0; padding: 0">
@@ -238,21 +306,40 @@ const creatorNames = computed(() => new Map(creators.value.map((creator) => [cre
       <div class="filters">
         <label class="select-control"><span>UP 主</span><select v-model="selectedUid" aria-label="按 UP 主筛选"><option value="">全部 UP 主</option><option v-for="creator in creators" :key="creator.uid" :value="creator.uid">{{ creator.name }}（{{ creator.uid }}）</option></select></label>
         <label class="search-control"><span class="search-icon" aria-hidden="true">⌕</span><input v-model="search" type="search" placeholder="搜索标题或 BV 号" aria-label="搜索标题或 BV 号"><button v-if="search" type="button" aria-label="清除搜索" @click="search = ''">×</button></label>
-        <div class="sync-control"><button class="secondary-button" type="button" :disabled="!selectedCreator" @click="syncLatestVideos">同步最新视频</button><span>{{ selectedCreator ? '从 B 站读取最新视频' : '选择一位 UP 主后可同步' }}</span></div>
+        <div class="sync-control"><button class="secondary-button" type="button" :disabled="!selectedCreator" @click="openSync">视频同步配置</button><span>{{ selectedCreator ? '从 B 站读取最新视频' : '选择一位 UP 主后可同步' }}</span></div>
       </div>
       <label class="select-control"><span>排序</span><select v-model="sortBy"><option value="published">发布时间从新到旧</option><option value="views">播放量从高到低</option><option value="title">标题</option></select></label>
       <div class="results-heading"><h2>视频列表</h2><span>当前筛选 <strong>{{ filteredVideos.length }}</strong> 个视频</span></div>
       <div v-if="filteredVideos.length" class="table-wrap">
-        <table><thead><tr><th>视频</th><th>UP 主</th><th>分类</th><th>播放</th><th>领取</th><th>发布</th><th>内容状态</th><th>任务类型</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="(video, index) in filteredVideos" :key="video.id"><td class="video-cell"><span class="video-number"><span aria-hidden="true">▷</span>{{ String(index + 1).padStart(2, '0') }}</span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span></td><td>{{ video.views.toLocaleString('zh-CN') }}</td><td title="服务端尚未提供领取指标">—</td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><div class="row-actions"><button class="view-button" type="button" @click="selectedVideo = video">查看任务</button><button class="view-button" type="button" @click="openEditor(video, 'tasks')">配置任务</button><button class="view-button" type="button" @click="openEditor(video, 'info')">编辑视频</button><button class="danger-button" type="button" @click="deletingVideo = video">删除</button></div></td></tr></tbody>
+        <table><thead><tr><th>视频</th><th>UP 主</th><th>分类</th><th>核心统计</th><th>领取</th><th>发布</th><th>内容状态</th><th>任务类型</th><th>操作</th></tr></thead>
+          <tbody><tr v-for="video in filteredVideos" :key="video.id"><td class="video-cell"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td title="服务端尚未提供领取指标">—</td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
         </table>
       </div>
       <div v-else-if="!loading && !loadError" class="empty-state"><span class="empty-icon" aria-hidden="true">▷</span><h2>没有找到匹配的视频</h2><p>{{ search ? '试试其他标题关键词或 BV 号。' : '当前 UP 主还没有可展示的视频。' }}</p><button v-if="search" class="clear-button" type="button" @click="search = ''">清除搜索条件</button></div>
     </section>
     </fieldset>
+    <div id="work-video-menu" ref="videoMenu" popover="manual" class="video-menu" @click="closeVideoMenu">
+      <template v-if="menuVideo">
+        <button class="view-button" type="button" :disabled="busy || loading" @click="selectedVideo = menuVideo">视频详情与任务</button>
+        <button class="view-button" type="button" :disabled="busy || loading" @click="openEditor(menuVideo, 'tasks')">配置任务</button>
+        <button class="view-button" type="button" :disabled="busy || loading" @click="openEditor(menuVideo, 'info')">编辑视频</button>
+        <button class="danger-button" type="button" :disabled="busy || loading" @click="deletingVideo = menuVideo">删除</button>
+      </template>
+    </div>
     <Teleport to="body">
       <fieldset :disabled="busy || loading" style="border: 0; padding: 0; margin: 0">
-      <p v-if="busy" role="status" style="position: fixed; z-index: 10001; top: 10px; left: 40%; background: white; padding: 12px">正在处理，请稍候…</p>
+      <p v-if="busy && (showAdd || selectedVideo || editingVideo || deletingVideo)" role="status" style="position: fixed; z-index: 10001; top: 10px; left: 40%; background: white; padding: 12px">正在处理，请稍候…</p>
+      <div v-if="showSync" class="modal-overlay">
+        <section class="task-modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="sync-title">
+          <header class="modal-heading"><div><h2 id="sync-title">视频同步配置</h2><p>{{ selectedCreator?.name }}</p></div><button class="close-button" type="button" aria-label="关闭视频同步配置" @click="showSync = false">×</button></header>
+          <form class="add-form" @submit.prevent="syncLatestVideos">
+            <label>本次同步数量<input v-model.number="syncLimit" type="number" min="1" max="1000" step="1" required :disabled="busy"></label>
+            <p class="identity-note">默认 5 条，可输入 1–1000 的整数。仅同步最新视频，不更新账号资料。实际数量以可获取的视频为准，无视频时同步 0 条。</p>
+            <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+            <div class="form-actions"><button class="secondary-button" type="button" @click="showSync = false">取消</button><button class="primary-button" type="submit" :disabled="busy">开始同步</button></div>
+          </form>
+        </section>
+      </div>
       <div v-if="showAdd" class="modal-overlay">
         <section class="task-modal" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
           <header class="modal-heading"><div><h2 id="add-modal-title">添加视频</h2><p>读取 B 站视频与 UP 主资料，确认导入后保存到服务器。</p></div><button class="close-button" type="button" aria-label="关闭添加视频" @click="showAdd = false">×</button></header>
@@ -260,6 +347,12 @@ const creatorNames = computed(() => new Map(creators.value.map((creator) => [cre
             <label>视频链接或 BV 号<input v-model="videoInput" autocomplete="off" placeholder="BV 号、bilibili.com/video 链接或 b23.tv 短链" @input="preview = null; error = ''"></label>
             <section v-if="preview" class="parse-preview" aria-label="视频资料预览">
               <h3>视频资料预览</h3>
+              <div class="profile-cover"><img v-if="preview.video.cover_url && !failedImages[preview.video.cover_url]" :src="preview.video.cover_url" :alt="preview.video.title" referrerpolicy="no-referrer" @error="failedImages[preview.video.cover_url] = true"><span v-else>暂无封面</span></div>
+              <p class="owner-line"><img v-if="preview.video.owner_avatar_url && !failedImages[preview.video.owner_avatar_url]" :src="preview.video.owner_avatar_url" alt="作者头像" referrerpolicy="no-referrer" @error="failedImages[preview.video.owner_avatar_url] = true"><span v-else class="avatar-fallback">{{ Array.from(preview.video.owner_name || preview.creator.name)[0] }}</span></p>
+              <details><summary>原始作者与统计</summary><pre>{{ JSON.stringify({ owner: preview.video.owner, stat: preview.video.stat }, null, 2) }}</pre></details>
+              <p>时长 {{ formatDuration(preview.video.duration) }} · 作者快照 {{ preview.video.owner_name || preview.creator.name }}（{{ preview.video.owner_uid || preview.creator.uid }}）</p>
+              <p class="video-description">{{ preview.video.description || '暂无简介' }}</p>
+              <dl class="stats-grid"><template v-for="(value, key) in videoStatistics(preview.video)" :key="key"><dt>{{ statLabels[key] || key }}</dt><dd>{{ displayStat(value) }}</dd></template></dl>
               <dl><dt>视频标题</dt><dd>{{ preview.video.title }}</dd><dt>BV 号</dt><dd>{{ preview.video.bvid }}</dd><dt>UP 主</dt><dd>{{ preview.creator.name }}</dd><dt>UID</dt><dd>{{ preview.creator.uid }}</dd><dt>分类 / 发布日期</dt><dd>{{ preview.video.category }} / {{ new Date(preview.video.publishedAt).toLocaleString('zh-CN') }}</dd><dt>播放</dt><dd>{{ preview.video.views }}</dd></dl>
               <p>{{ creators.some(creator => creator.uid === preview?.creator.uid) ? '将关联已有 UP 主。' : '确认后将自动导入这位 UP 主。' }}新视频任务默认为待配置。</p>
             </section>
@@ -274,6 +367,14 @@ const creatorNames = computed(() => new Map(creators.value.map((creator) => [cre
             <div><h2 id="task-modal-title">{{ selectedVideo.title }}</h2><p>{{ selectedVideo.bvid }}</p></div>
             <button class="close-button" type="button" aria-label="关闭任务详情" @click="selectedVideo = null">×</button>
           </header>
+          <section class="video-profile">
+            <div class="profile-cover"><img v-if="selectedVideo.cover_url && !failedImages[selectedVideo.cover_url]" :src="selectedVideo.cover_url" :alt="selectedVideo.title" referrerpolicy="no-referrer" @error="failedImages[selectedVideo.cover_url] = true"><span v-else>暂无封面</span></div>
+            <p>{{ selectedVideo.category }} · {{ formatDuration(selectedVideo.duration) }} · {{ new Date(selectedVideo.publishedAt).toLocaleString('zh-CN') }}</p>
+            <p class="owner-line"><img v-if="selectedVideo.owner_avatar_url && !failedImages[selectedVideo.owner_avatar_url]" :src="selectedVideo.owner_avatar_url" alt="作者头像" referrerpolicy="no-referrer" @error="failedImages[selectedVideo.owner_avatar_url] = true"><span v-else class="avatar-fallback">{{ Array.from(selectedVideo.owner_name || creatorNames.get(selectedVideo.uid) || '?')[0] }}</span>作者 {{ selectedVideo.owner_name || creatorNames.get(selectedVideo.uid) }}（{{ selectedVideo.owner_uid || selectedVideo.uid }}）</p>
+            <h3>视频简介</h3><p class="video-description">{{ selectedVideo.description || '暂无简介' }}</p>
+            <h3>全部统计</h3><dl class="stats-grid"><template v-for="(value, key) in videoStatistics(selectedVideo)" :key="key"><dt>{{ statLabels[key] || key }} <small>{{ key }}</small></dt><dd>{{ displayStat(value) }}</dd></template></dl>
+            <details><summary>原始统计与作者快照</summary><pre>{{ JSON.stringify({ stat: selectedVideo.stat, owner: selectedVideo.owner }, null, 2) }}</pre></details>
+          </section>
           <div class="detail-actions"><button class="secondary-button" type="button" @click="openEditor(selectedVideo, 'tasks')">配置任务</button><button class="secondary-button" type="button" @click="openEditor(selectedVideo, 'info')">编辑视频</button><button class="danger-button" type="button" @click="deletingVideo = selectedVideo">删除视频</button></div>
           <p v-if="!selectedVideo.tasks.length" class="no-tasks">该视频暂未配置任务。</p>
           <article v-for="(task, index) in selectedVideo.tasks" :key="index" class="task-detail">
@@ -306,6 +407,7 @@ const creatorNames = computed(() => new Map(creators.value.map((creator) => [cre
               <p class="identity-note">BV 号 {{ editingVideo.bvid }} · UP 主 {{ creatorNames.get(editingVideo.uid) ?? editingVideo.uid }}（{{ editingVideo.uid }}）</p>
               <label>视频标题<input v-model="draftInfo.title" required></label>
               <label>分类<input v-model="draftInfo.category" required></label>
+              <section class="parse-preview"><p>以下上游资料将保留，保存仅修改标题和分类。</p><p>时长 {{ formatDuration(editingVideo.duration) }} · 作者 {{ editingVideo.owner_name || creatorNames.get(editingVideo.uid) }}</p><p class="video-description">{{ editingVideo.description || '暂无简介' }}</p><details><summary>封面、作者及完整统计</summary><pre>{{ JSON.stringify({ cover_url: editingVideo.cover_url, owner: editingVideo.owner, stat: videoStatistics(editingVideo) }, null, 2) }}</pre></details></section>
             </template>
             <template v-else>
               <p v-if="!draftTasks.length" class="identity-note">暂未配置任务。可添加任务，或保存为空以恢复待配置状态。</p>
@@ -353,6 +455,21 @@ const creatorNames = computed(() => new Map(creators.value.map((creator) => [cre
 
 <style scoped>
 .videos-page { max-width: 1560px; margin: 0 auto; }
+.sync-progress { overflow-wrap: anywhere; }
+.sync-progress ol { margin: 10px 0; padding-left: 20px; line-height: 1.8; }
+.sync-progress p { margin-top: 6px; }
+.video-cover { position: relative; display: grid; place-items: center; flex: none; width: 112px; height: 63px; overflow: hidden; border-radius: 6px; background: #f4f5f8; color: #9299a6; }
+.video-cover img, .profile-cover img { width: 100%; height: 100%; object-fit: cover; }
+.video-cover small { position: absolute; right: 4px; bottom: 4px; color: white; background: #262532b0; padding: 2px 4px; border-radius: 3px; }
+.core-stats { display: grid; gap: 5px; }
+.profile-cover { display: grid; place-items: center; width: min(100%, 420px); aspect-ratio: 16 / 9; overflow: hidden; border-radius: 8px; background: #f4f5f8; color: #9299a6; }
+.video-profile { display: grid; gap: 14px; padding-top: 18px; font-size: 12px; }
+.video-description { white-space: pre-wrap; line-height: 1.7; }
+.owner-line { display: flex; align-items: center; gap: 8px; }
+.owner-line img, .avatar-fallback { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: #f8e4ec; }
+.stats-grid { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 1fr); gap: 10px; font-size: 12px; }
+.stats-grid dt { color: #9299a6; }.stats-grid dd { margin: 0; overflow-wrap: anywhere; }
+.video-profile pre, .parse-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: #f7f8fb; border-radius: 6px; }
 h1, h2, p { margin: 0; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 25px; }
 h1 { color: #383d4b; font-size: 24px; font-weight: 650; letter-spacing: -.5px; }
@@ -403,7 +520,11 @@ tbody tr:last-child td { border-bottom: 0; }
 .add-form textarea { resize: vertical; min-height: 70px; }
 .add-form input:focus, .add-form textarea:focus { outline: 2px solid #e49ab0; outline-offset: 1px; }
 .row-actions, .detail-actions, .task-add-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.row-actions { max-width: 250px; }
+.more-button { min-width: 32px; font-size: 22px; line-height: 1; }
+.video-menu { position: fixed; inset: auto; margin: 0; min-width: 140px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto; padding: 6px; border: 1px solid #eceef3; border-radius: 8px; background: white; box-shadow: 0 8px 24px #26253224; }
+.video-menu:popover-open { display: grid; gap: 4px; }
+.video-menu button { text-align: left; }
+.video-menu button:disabled, .more-button:disabled { opacity: .5; cursor: not-allowed; }
 .detail-actions { margin-top: 16px; }
 .danger-button { border: 0; border-radius: 6px; padding: 8px 10px; color: #b83f54; background: #fff0f1; font: inherit; font-size: 12px; cursor: pointer; }
 .task-editor, .link-editor { display: grid; min-width: 0; gap: 12px; margin: 0; padding: 14px; border: 1px solid #e8eaf0; border-radius: 8px; }
