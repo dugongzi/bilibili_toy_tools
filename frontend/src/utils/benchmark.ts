@@ -1,8 +1,8 @@
 import { computed, ref } from 'vue'
 import { currentUser } from './auth'
-import { allRecords, request, saveRecord, type RecordModel } from './api'
+import { allRecords, creatorProfile, request, saveRecord, type CreatorProfile, type RecordModel } from './api'
 
-export interface BenchmarkCreator {
+export interface BenchmarkCreator extends CreatorProfile {
   id: string
   version: number
   uid: string
@@ -32,7 +32,7 @@ export function parseCreatorUid(input: string) {
   return normalizeUid(match[1])
 }
 function creatorFromRecord(row: RecordModel): BenchmarkCreator {
-  return { id: row.id, version: row.version, uid: row.uid!, name: row.name!, followers: row.followers!,
+  return { ...creatorProfile(row), id: row.id, version: row.version, uid: row.uid!, name: row.name!, followers: row.followers!,
     categoryIds: row.categoryIds!, createdBy: row.createdBy!, createdByName: row.createdByName!, createdAt: row.createdAt! }
 }
 export function clearBenchmarkData() {

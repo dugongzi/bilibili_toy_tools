@@ -39,7 +39,23 @@ export interface ApiUser {
   enabled: boolean
   is_admin: boolean
 }
-export interface RecordModel {
+export interface CreatorProfile {
+  avatar_url: string
+  signature: string
+  archive_count: number
+  total_likes: number
+  official_role: number
+  official_title: string
+  official_description: string
+  official_type: number
+}
+export function creatorProfile(row: Partial<CreatorProfile>): CreatorProfile {
+  return { avatar_url: row.avatar_url ?? '', signature: row.signature ?? '',
+    archive_count: row.archive_count ?? 0, total_likes: row.total_likes ?? 0,
+    official_role: row.official_role ?? 0, official_title: row.official_title ?? '',
+    official_description: row.official_description ?? '', official_type: row.official_type ?? -1 }
+}
+export interface RecordModel extends Partial<CreatorProfile> {
   id: string; version: number; name?: string; uid?: string; followers?: number;
   creatorId?: string; bvid?: string; title?: string; category?: string; views?: number; likes?: number;
   publishedAt?: string; categoryIds?: string[]; createdBy?: string; createdByName?: string;

@@ -1,6 +1,6 @@
 import { ref, watch } from 'vue'
 import { currentUser } from './auth'
-import { allRecords, ApiError, request, saveRecord, type RecordModel } from './api'
+import { allRecords, ApiError, creatorProfile, request, saveRecord, type CreatorProfile, type RecordModel } from './api'
 
 export type VideoTask = ({ id?: string; version?: number } & ({
   kind: 'qwen-office'; title: string; intro: string; instruction: string; skillName: string; skillDescription: string
@@ -8,7 +8,7 @@ export type VideoTask = ({ id?: string; version?: number } & ({
   kind: 'cloud-drive'; title: string; description: string; links: { label: string; url: string; code: string }[]
 }))
 
-export interface WorkCreator {
+export interface WorkCreator extends CreatorProfile {
   id: string; version: number; uid: string; name: string; initials: string; followers: number; updatedAt: string; color: string
 }
 export interface DemoVideo {
@@ -17,7 +17,7 @@ export interface DemoVideo {
 }
 export interface ParsedDemoVideo {
   video: { bvid: string; title: string; category: string; views: number; publishedAt: string }
-  creator: { uid: string; name: string; followers: number }
+  creator: CreatorProfile & { uid: string; name: string; followers: number }
 }
 export const creators = ref<WorkCreator[]>([])
 export const videos = ref<DemoVideo[]>([])
@@ -54,7 +54,7 @@ export async function loadWorkData() {
     const [creatorRows, videoRows] = await Promise.all([allRecords('/work/creators'), allRecords('/work/videos')])
     const taskRows = await Promise.all(videoRows.map(video => allRecords(`/work/videos/${video.id}/tasks`)))
     if (run !== generation || currentUser.value.id !== owner) return
-    const nextCreators = creatorRows.map(row => ({ id: row.id, version: row.version, uid: row.uid!, name: row.name!,
+    const nextCreators = creatorRows.map(row => ({ ...creatorProfile(row), id: row.id, version: row.version, uid: row.uid!, name: row.name!,
       initials: Array.from(row.name!)[0] ?? '', followers: row.followers!, updatedAt: row.updatedAt!, color: '#f8e4ec' }))
     const uids = new Map(nextCreators.map(creator => [creator.id, creator.uid]))
     const nextVideos = videoRows.map((row, index) => ({ id: row.id, version: row.version, creatorId: row.creatorId!, bvid: row.bvid!,
@@ -90,7 +90,7 @@ export async function syncWorkLatestVideos(creator: WorkCreator) {
   await request(`/work/creators/${creator.id}/sync?version=${creator.version}`, 'POST')
 }
 export async function previewWorkVideo(input: string): Promise<ParsedDemoVideo> {
-  const result = await request<{ creator: { uid: string; name: string; followers: number }; video: { bvid: string; title: string; category: string; views: number; published_at: string } }>('/work/videos/preview', 'POST', { input })
+  const result = await request<{ creator: ParsedDemoVideo['creator']; video: { bvid: string; title: string; category: string; views: number; published_at: string } }>('/work/videos/preview', 'POST', { input })
   return { creator: result.creator, video: { ...result.video, publishedAt: result.video.published_at } }
 }
 export async function importWorkVideo(input: string) {

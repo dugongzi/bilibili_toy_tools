@@ -5,6 +5,7 @@ import { creators, videos, loading, loadError, refreshWorkData, loadWorkData, er
 import { parseCreatorUid } from '../utils/benchmark'
 
 const busy = ref(false)
+const failedAvatars = ref<Record<string, string>>({})
 async function operate(action: () => Promise<void>) {
   if (busy.value || loading.value) return
   busy.value = true
@@ -107,13 +108,17 @@ async function syncCreator(uid: string, name: string) {
     <section class="account-grid" aria-label="UP 主列表">
       <article v-for="creator in creators" :key="creator.uid" class="account-card">
         <div class="card-heading">
-          <span class="avatar" :style="{ background: creator.color }">{{ creator.initials }}</span>
+          <span class="avatar" :style="{ background: creator.color }"><img v-if="creator.avatar_url && failedAvatars[creator.id] !== creator.avatar_url" :src="creator.avatar_url" :alt="`${creator.name}的头像`" referrerpolicy="no-referrer" @error="failedAvatars[creator.id] = creator.avatar_url"><template v-else>{{ creator.initials }}</template></span>
           <div class="creator-name"><h2>{{ creator.name }}</h2><p>{{ creator.uid.startsWith('demo-') ? 'UID 待解析' : `UID ${creator.uid}` }}</p></div>
 
         </div>
+        <p class="profile-text">{{ creator.signature || '暂无签名' }}</p>
+        <p class="profile-text official">{{ creator.official_title || (creator.official_type >= 0 || creator.official_role > 0 ? 'B站认证' : '暂无认证') }}<span v-if="creator.official_description"> · {{ creator.official_description }}</span></p>
         <div class="stats">
           <div><strong>{{ creator.followers.toLocaleString('zh-CN') }}</strong><span>粉丝数</span></div>
-          <div><strong>{{ videoCounts.get(creator.uid) ?? 0 }}</strong><span>视频数</span></div>
+          <div><strong>{{ creator.archive_count.toLocaleString('zh-CN') }}</strong><span>B站投稿数</span></div>
+          <div><strong>{{ creator.total_likes.toLocaleString('zh-CN') }}</strong><span>B站获赞数</span></div>
+          <div><strong>{{ videoCounts.get(creator.uid) ?? 0 }}</strong><span>本地收录数</span></div>
         </div>
         <p class="sync-time"><span class="sync-dot"></span>最近更新 <time>{{ new Date(creator.updatedAt).toLocaleString('zh-CN') }}</time></p>
         <div class="card-actions">
@@ -176,13 +181,16 @@ button, input { font: inherit; }
 .account-card { min-width: 0; padding: 21px; border: 1px solid #eceef3; border-radius: 11px; background: #fff; }
 .card-heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .avatar { display: grid; flex: none; width: 46px; height: 46px; place-items: center; border-radius: 13px; color: #9d6d82; font-size: 19px; font-weight: 600; }
+.avatar img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
+.profile-text { margin-top: 12px; color: #858c9a; font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.official { margin-top: 5px; color: #c57893; }
 .creator-name { min-width: 0; }
 .creator-name h2 { overflow: hidden; color: #444957; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .creator-name p { margin-top: 5px; color: #a2a8b4; font-size: 10px; }
 .demo-badge { flex: none; margin-left: auto; padding: 4px 7px; border-radius: 5px; color: #c57893; background: #fff0f5; font-size: 9px; }
-.stats { display: grid; grid-template-columns: 1fr 1fr; margin-top: 21px; padding: 15px 0; border-top: 1px solid #f1f2f5; border-bottom: 1px solid #f1f2f5; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 0; margin-top: 21px; padding: 15px 0; border-top: 1px solid #f1f2f5; border-bottom: 1px solid #f1f2f5; }
 .stats div { display: flex; flex-direction: column; gap: 5px; }
-.stats div + div { padding-left: 20px; border-left: 1px solid #f0f1f5; }
+.stats div:nth-child(even) { padding-left: 20px; border-left: 1px solid #f0f1f5; }
 .stats strong { color: #424756; font-size: 17px; font-weight: 600; }
 .stats span, .sync-time { color: #9ba1ae; font-size: 10px; }
 .sync-time { display: flex; align-items: center; gap: 7px; margin-top: 15px; }
