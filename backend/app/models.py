@@ -53,6 +53,44 @@ class CreatorProfile:
     official_type: Mapped[int] = mapped_column(Integer, default=-1)
 
 
+work_creator_categories = Table(
+    'work_creator_categories', Base.metadata,
+    Column('creator_id', ForeignKey('work_creators.id', ondelete='CASCADE'), primary_key=True),
+    Column('category_id', ForeignKey('work_creator_category_definitions.id', ondelete='CASCADE'), primary_key=True),
+)
+work_video_categories = Table(
+    'work_video_categories', Base.metadata,
+    Column('video_id', ForeignKey('work_videos.id', ondelete='CASCADE'), primary_key=True),
+    Column('category_id', ForeignKey('work_video_category_definitions.id', ondelete='CASCADE'), primary_key=True),
+)
+benchmark_video_categories = Table(
+    'benchmark_video_categories', Base.metadata,
+    Column('video_id', ForeignKey('benchmark_videos.id', ondelete='CASCADE'), primary_key=True),
+    Column('category_id', ForeignKey('benchmark_video_category_definitions.id', ondelete='CASCADE'), primary_key=True),
+)
+
+
+class WorkCreatorCategory(Identity, Versioned, Base):
+    __tablename__ = 'work_creator_category_definitions'
+    __table_args__ = (UniqueConstraint('user_id', 'name'),)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id'), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+
+
+class WorkVideoCategory(Identity, Versioned, Base):
+    __tablename__ = 'work_video_category_definitions'
+    __table_args__ = (UniqueConstraint('user_id', 'name'),)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id'), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+
+
+class BenchmarkVideoCategory(Identity, Versioned, Base):
+    __tablename__ = 'benchmark_video_category_definitions'
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id'))
+    updated_by: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id'))
+
+
 class WorkCreator(Identity, Versioned, CreatorProfile, Base):
     __tablename__ = 'work_creators'
     __table_args__ = (UniqueConstraint('user_id', 'uid'), UniqueConstraint('id', 'user_id', name='uq_work_creators_id_user_id'), CheckConstraint('followers >= 0'))
@@ -60,6 +98,7 @@ class WorkCreator(Identity, Versioned, CreatorProfile, Base):
     uid: Mapped[str] = mapped_column(String(32))
     name: Mapped[str] = mapped_column(String(200))
     followers: Mapped[int] = mapped_column(default=0)
+    categories: Mapped[list['WorkCreatorCategory']] = relationship(secondary=work_creator_categories, lazy='selectin')
 
 
 class VideoProfile:
@@ -93,6 +132,7 @@ class WorkVideo(Identity, Versioned, VideoProfile, Base):
     views: Mapped[int] = mapped_column(default=0)
     likes: Mapped[int] = mapped_column(default=0)
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    categories: Mapped[list['WorkVideoCategory']] = relationship(secondary=work_video_categories, lazy='selectin')
 
 
 class VideoTask(Identity, Versioned, Base):
@@ -152,6 +192,7 @@ class BenchmarkVideo(Identity, Versioned, VideoProfile, Base):
     __tablename__ = 'benchmark_videos'
     __table_args__ = (CheckConstraint('views >= 0'), CheckConstraint('likes >= 0'))
     creator_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('benchmark_creators.id', ondelete='CASCADE'), index=True)
+    categories: Mapped[list['BenchmarkVideoCategory']] = relationship(secondary=benchmark_video_categories, lazy='selectin')
     bvid: Mapped[str] = mapped_column(String(12), unique=True)
     title: Mapped[str] = mapped_column(String(500))
     category: Mapped[str] = mapped_column(String(120), default='未分类')

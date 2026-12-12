@@ -137,6 +137,7 @@ class CategoryUpdate(CategoryInput):
 
 
 class VideoInput(Input):
+    category_ids: list[UUID] = Field(default_factory=list, max_length=100)
     creator_id: UUID
     bvid: str = Field(pattern=r'^BV[a-zA-Z0-9]{10}$')
     title: Annotated[str, Field(min_length=1, max_length=500)]

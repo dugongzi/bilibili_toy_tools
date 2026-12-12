@@ -11,13 +11,13 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from app.db import SessionLocal
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from app.auth import Actor, Admin, COOKIE, DB, check_password, current_user, hash_password, token_hash
 from app.config import settings
-from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, Session, TaskLink, User, VideoTask, WorkCreator, WorkVideo, utcnow
+from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, Session, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
 from app.schemas import CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
 from app.services import bili_service
 
@@ -29,7 +29,7 @@ Size = Annotated[int, Query(ge=1, le=100)]
 
 def encode(row):
     data = {column.name: getattr(row, column.name) for column in row.__table__.columns if column.name not in ('password_hash', 'token_hash', 'user_id')}
-    if isinstance(row, BenchmarkCreator):
+    if isinstance(row, (WorkCreator, BenchmarkCreator, WorkVideo, BenchmarkVideo)):
         data['category_ids'] = sorted((item.id for item in row.categories), key=str)
     if isinstance(row, VideoTask):
         data['links'] = [encode(link) for link in row.links]
@@ -48,7 +48,7 @@ async def listing(db, statement, page, page_size):
 
 async def lookup(db, model, identity, actor, lock=False):
     statement = select(model).where(model.id == identity)
-    if model in (WorkCreator, WorkVideo):
+    if model in (WorkCreator, WorkVideo, WorkCreatorCategory, WorkVideoCategory):
         statement = statement.where(model.user_id == actor.id)
     if lock:
         statement = statement.with_for_update()
@@ -71,9 +71,18 @@ async def finish(db, row):
     return data
 
 
-async def categories_for(db, ids):
+def category_model(space, kind):
+    return {('work', 'creator'): WorkCreatorCategory, ('work', 'video'): WorkVideoCategory,
+            ('benchmark', 'creator'): BenchmarkCategory, ('benchmark', 'video'): BenchmarkVideoCategory}[(space, kind)]
+
+
+async def categories_for(db, ids, space, kind, actor):
     ids = set(ids)
-    categories = list((await db.scalars(select(BenchmarkCategory).where(BenchmarkCategory.id.in_(ids)).with_for_update())).all())
+    model = category_model(space, kind)
+    statement = select(model).where(model.id.in_(ids))
+    if space == 'work':
+        statement = statement.where(model.user_id == actor.id)
+    categories = list((await db.scalars(statement.with_for_update())).all())
     if len(categories) != len(ids):
         raise HTTPException(422, '分类不存在')
     return categories
@@ -165,8 +174,9 @@ async def creators(space: Space, actor: Actor, db: DB, page: Page = 1, page_size
     else:
         if created_by:
             statement = statement.where(model.created_by == created_by)
-        if category_id:
-            statement = statement.where(model.categories.any(BenchmarkCategory.id == category_id))
+    if category_id:
+        category = category_model(space, 'creator')
+        statement = statement.where(model.categories.any(category.id == category_id))
     return await listing(db, statement, page, page_size)
 
 
@@ -177,8 +187,7 @@ async def create_creator(space: Space, payload: CreatorInput, actor: Actor, db: 
     statement = select(model).where(model.uid == payload.uid)
     if space == 'work':
         statement = statement.where(model.user_id == actor.id)
-        if payload.category_ids:
-            raise HTTPException(422, '工作账号不支持对标分类')
+    linked_categories = await categories_for(db, payload.category_ids, space, 'creator', actor)
     existing = await db.scalar(statement)
     if existing:
         return encode(existing)
@@ -188,7 +197,7 @@ async def create_creator(space: Space, payload: CreatorInput, actor: Actor, db: 
     else:
         row.created_by = row.updated_by = actor.id
         row.created_by_name = row.updated_by_name = actor.name
-        row.categories = await categories_for(db, payload.category_ids)
+    row.categories = linked_categories
     db.add(row)
     return await finish(db, row)
 
@@ -280,7 +289,7 @@ async def write_synced_videos(space, identity, version, request, db, videos):
         if space == 'work':
             statement = statement.where(model.user_id == actor.id)
         existing = await db.scalar(statement.with_for_update())
-        values = video.model_dump()
+        values = video.model_dump(exclude={'category_ids'})
         if existing:
             if existing.creator_id != row.id:
                 raise HTTPException(409, '视频已关联其他账号')
@@ -308,60 +317,117 @@ async def update_creator(space: Space, identity: UUID, payload: CreatorUpdate, a
     row = await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, identity, actor, True)
     version_check(row, payload.version)
     row.name, row.followers = payload.name, payload.followers
+    if 'category_ids' in payload.model_fields_set:
+        row.categories = await categories_for(db, payload.category_ids, space, 'creator', actor)
     if space == 'benchmark':
-        row.categories = await categories_for(db, payload.category_ids)
         row.updated_by, row.updated_by_name = actor.id, actor.name
-    elif payload.category_ids:
-        raise HTTPException(422, '工作账号不支持对标分类')
     row.version += 1
     return await finish(db, row)
 
 
-@router.delete('/api/{space}/creators/{identity}', status_code=204)
+@router.delete('/api/{space}/creators/{identity}')
 async def delete_creator(space: Space, identity: UUID, version: Annotated[int, Query(ge=1)], actor: Actor, db: DB):
     row = await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, identity, actor, True)
     version_check(row, version)
+    count = await db.scalar(select(func.count()).select_from(BenchmarkVideo).where(BenchmarkVideo.creator_id == identity)) if space == 'benchmark' else 0
     await db.delete(row)
     await db.commit()
+    return {'deleted_videos': count} if space == 'benchmark' else Response(status_code=204)
 
 
-@router.get('/api/benchmark/categories')
-async def categories(actor: Actor, db: DB, page: Page = 1, page_size: Size = 50):
-    return await listing(db, select(BenchmarkCategory), page, page_size)
+@router.get('/api/{space}/categories')
+async def categories(space: Space, actor: Actor, db: DB, page: Page = 1, page_size: Size = 50, kind: Literal['creator', 'video'] = 'creator'):
+    model = category_model(space, kind)
+    statement = select(model)
+    if space == 'work':
+        statement = statement.where(model.user_id == actor.id)
+    result = await listing(db, statement, page, page_size)
+    resource = (WorkCreator if space == 'work' else BenchmarkCreator) if kind == 'creator' else (WorkVideo if space == 'work' else BenchmarkVideo)
+    for item in result['items']:
+        count = select(func.count()).select_from(resource).where(resource.categories.any(model.id == item['id']))
+        if space == 'work':
+            count = count.where(resource.user_id == actor.id)
+        item['associated_count'] = await db.scalar(count)
+    return result
 
 
-@router.post('/api/benchmark/categories')
-async def create_category(payload: CategoryInput, actor: Actor, db: DB):
-    row = BenchmarkCategory(name=payload.name, created_by=actor.id, updated_by=actor.id)
+@router.post('/api/{space}/categories')
+async def create_category(space: Space, payload: CategoryInput, actor: Actor, db: DB, kind: Literal['creator', 'video'] = 'creator'):
+    model = category_model(space, kind)
+    values = {'name': payload.name}
+    if space == 'work':
+        values['user_id'] = actor.id
+    else:
+        values.update(created_by=actor.id, updated_by=actor.id)
+    row = model(**values)
     db.add(row)
     return await finish(db, row)
 
 
-@router.put('/api/benchmark/categories/{identity}')
-async def update_category(identity: UUID, payload: CategoryUpdate, actor: Actor, db: DB):
-    row = await lookup(db, BenchmarkCategory, identity, actor, True)
+@router.put('/api/{space}/categories/{identity}')
+async def update_category(space: Space, identity: UUID, payload: CategoryUpdate, actor: Actor, db: DB, kind: Literal['creator', 'video'] = 'creator'):
+    row = await lookup(db, category_model(space, kind), identity, actor, True)
     version_check(row, payload.version)
-    row.name, row.updated_by = payload.name, actor.id
+    row.name = payload.name
+    if space == 'benchmark':
+        row.updated_by = actor.id
     row.version += 1
     return await finish(db, row)
 
 
-@router.delete('/api/benchmark/categories/{identity}', status_code=204)
-async def delete_category(identity: UUID, version: Annotated[int, Query(ge=1)], actor: Actor, db: DB):
-    row = await lookup(db, BenchmarkCategory, identity, actor, True)
+@router.delete('/api/{space}/categories/{identity}')
+async def delete_category(space: Space, identity: UUID, version: Annotated[int, Query(ge=1)], actor: Actor, db: DB, kind: Literal['creator', 'video'] = 'creator'):
+    model = category_model(space, kind)
+    row = await lookup(db, model, identity, actor, True)
     version_check(row, version)
+    resource = (WorkCreator if space == 'work' else BenchmarkCreator) if kind == 'creator' else (WorkVideo if space == 'work' else BenchmarkVideo)
+    statement = select(func.count()).select_from(resource).where(resource.categories.any(model.id == identity))
+    if space == 'work':
+        statement = statement.where(resource.user_id == actor.id)
+    count = await db.scalar(statement)
     await db.delete(row)
     await db.commit()
+    return {'affected_count': count, 'affected_creators' if kind == 'creator' else 'affected_videos': count}
+
+
+@router.get('/api/benchmark/summary')
+async def benchmark_summary(actor: Actor, db: DB):
+    rows = (await db.execute(select(BenchmarkCreator.id, BenchmarkCreator.uid, func.count(BenchmarkVideo.id), func.coalesce(func.sum(BenchmarkVideo.views), 0), func.coalesce(func.sum(BenchmarkVideo.likes), 0)).outerjoin(BenchmarkVideo, BenchmarkVideo.creator_id == BenchmarkCreator.id).group_by(BenchmarkCreator.id, BenchmarkCreator.uid))).all()
+    return {'creator_count': len(rows), 'video_count': sum(row[2] for row in rows), 'views': sum(row[3] for row in rows), 'likes': sum(row[4] for row in rows),
+            'creators': [{'id': str(row[0]), 'uid': row[1], 'video_count': row[2], 'views': row[3]} for row in rows]}
+
+
+@router.get('/api/benchmark/videos')
+async def benchmark_videos(actor: Actor, db: DB, page: Page = 1, page_size: Size = 50,
+                           uid: str = '', search: Annotated[str, Query(max_length=500)] = '',
+                           sort: Literal['published_at', 'views', 'likes', 'favorite'] = 'published_at',
+                           direction: Literal['asc', 'desc'] = 'desc', category_id: UUID | None = None):
+    statement = select(BenchmarkVideo)
+    if category_id:
+        statement = statement.where(BenchmarkVideo.categories.any(BenchmarkVideoCategory.id == category_id))
+    if uid:
+        statement = statement.join(BenchmarkCreator).where(BenchmarkCreator.uid == uid)
+    if search.strip():
+        keyword = search.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        statement = statement.where(or_(BenchmarkVideo.title.ilike(f'%{keyword}%', escape='\\'), BenchmarkVideo.bvid.ilike(f'%{keyword}%', escape='\\')))
+    total = await db.scalar(select(func.count()).select_from(statement.subquery()))
+    column = getattr(BenchmarkVideo, sort)
+    order = column.asc() if direction == 'asc' else column.desc()
+    rows = (await db.scalars(statement.order_by(order, BenchmarkVideo.id).offset((page - 1) * page_size).limit(page_size))).all()
+    return {'items': [encode(row) for row in rows], 'total': total, 'page': page, 'page_size': page_size}
 
 
 @router.get('/api/{space}/videos')
-async def videos(space: Space, actor: Actor, db: DB, page: Page = 1, page_size: Size = 50, creator_id: UUID | None = None):
+async def videos(space: Space, actor: Actor, db: DB, page: Page = 1, page_size: Size = 50, creator_id: UUID | None = None, category_id: UUID | None = None):
     model = WorkVideo if space == 'work' else BenchmarkVideo
     statement = select(model)
     if space == 'work':
         statement = statement.where(model.user_id == actor.id)
     if creator_id:
         statement = statement.where(model.creator_id == creator_id)
+    if category_id:
+        category = category_model(space, 'video')
+        statement = statement.where(model.categories.any(category.id == category_id))
     return await listing(db, statement, page, page_size)
 
 
@@ -369,6 +435,7 @@ async def videos(space: Space, actor: Actor, db: DB, page: Page = 1, page_size: 
 async def create_video(space: Space, payload: VideoInput, actor: Actor, db: DB):
     model = WorkVideo if space == 'work' else BenchmarkVideo
     await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, payload.creator_id, actor, True)
+    linked_categories = await categories_for(db, payload.category_ids, space, 'video', actor)
     await import_lock(db, f'{space}:video:{actor.id if space == "work" else "shared"}:{payload.bvid}')
     statement = select(model).where(model.bvid == payload.bvid)
     if space == 'work':
@@ -378,10 +445,11 @@ async def create_video(space: Space, payload: VideoInput, actor: Actor, db: DB):
         if existing.creator_id != payload.creator_id:
             raise HTTPException(409, '该视频已关联其他 UP 主')
         return encode(existing)
-    values = payload.model_dump()
+    values = payload.model_dump(exclude={'category_ids'})
     if space == 'work':
         values['user_id'] = actor.id
     row = model(**values)
+    row.categories = linked_categories
     db.add(row)
     return await finish(db, row)
 
@@ -439,7 +507,9 @@ async def update_video(space: Space, identity: UUID, payload: VideoUpdate, actor
     version_check(row, payload.version)
     if 'creator_id' in payload.model_fields_set:
         await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, payload.creator_id, actor, True)
-    values = payload.model_dump(exclude={'version'}, exclude_unset=True)
+    if 'category_ids' in payload.model_fields_set:
+        row.categories = await categories_for(db, payload.category_ids, space, 'video', actor)
+    values = payload.model_dump(exclude={'version', 'category_ids'}, exclude_unset=True)
     for key, value in values.items():
         setattr(row, key, value)
     row.version += 1
