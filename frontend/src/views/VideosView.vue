@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { formatDuration, videoStatistics, displayStat, statLabels, syncProgressText, type SyncProgress } from '../utils/api'
 import { useRoute, useRouter } from 'vue-router'
-import { creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, previewWorkVideo, importWorkVideo, syncWorkLatestVideos, updateWorkVideo, replaceWorkTasks, deleteWorkVideo } from '../utils/demo'
+import { videoCategories, creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, previewWorkVideo, importWorkVideo, syncWorkLatestVideos, updateWorkVideo, replaceWorkTasks, deleteWorkVideo } from '../utils/demo'
 import type { DemoVideo, ParsedDemoVideo, VideoTask } from '../utils/demo'
 
 const failedImages = ref<Record<string, boolean>>({})
@@ -31,6 +31,7 @@ const route = useRoute()
 const router = useRouter()
 const selectedUid = ref(typeof route.query.up === 'string' ? route.query.up : '')
 const search = ref('')
+const categoryFilter = ref('')
 const sortBy = ref('published')
 const selectedVideo = ref<DemoVideo | null>(null)
 const showAdd = ref(false)
@@ -103,7 +104,7 @@ async function syncLatestVideos() {
 const editingVideo = ref<DemoVideo | null>(null)
 const editorMode = ref<'tasks' | 'info'>('tasks')
 const draftTasks = ref<VideoTask[]>([])
-const draftInfo = ref({ title: '', category: '' })
+const draftInfo = ref({ title: '', category: '', categoryIds: [] as string[] })
 const editorError = ref('')
 const deletingVideo = ref<DemoVideo | null>(null)
 
@@ -118,7 +119,7 @@ function openEditor(video: DemoVideo, mode: 'tasks' | 'info') {
   editingVideo.value = video
   editorMode.value = mode
   draftTasks.value = copyTasks(video.tasks)
-  draftInfo.value = { title: video.title, category: video.category }
+  draftInfo.value = { title: video.title, category: video.category, categoryIds: [...video.categoryIds] }
   editorError.value = ''
 }
 
@@ -150,11 +151,11 @@ async function saveEditor() {
     const title = draftInfo.value.title.trim()
     const category = draftInfo.value.category.trim()
     if (!title || !category) {
-      editorError.value = '请填写视频标题和分类，内容不能只有空白。'
+      editorError.value = '请填写视频标题和B站分区，内容不能只有空白。'
       return
     }
     await operate(async () => {
-      await updateWorkVideo(editingVideo.value!, title, category)
+      await updateWorkVideo(editingVideo.value!, title, category, draftInfo.value.categoryIds)
       editingVideo.value = null
       await loadWorkData()
       notice.value = '视频基础信息已保存。'
@@ -244,7 +245,7 @@ const filteredVideos = computed(() => {
   return videos.value.filter((video) => {
     const matchesCreator = !selectedUid.value || video.uid === selectedUid.value
     const matchesSearch = !keyword || video.title.toLocaleLowerCase().includes(keyword) || video.bvid.toLocaleLowerCase().includes(keyword)
-    return matchesCreator && matchesSearch
+    return matchesCreator && matchesSearch && (!categoryFilter.value || video.categoryIds.includes(categoryFilter.value))
   }).sort((a, b) => {
     const comparison = sortBy.value === 'views' ? b.views - a.views
       : sortBy.value === 'title' ? a.title.localeCompare(b.title, 'zh-CN')
@@ -308,11 +309,12 @@ onBeforeUnmount(() => {
         <label class="search-control"><span class="search-icon" aria-hidden="true">⌕</span><input v-model="search" type="search" placeholder="搜索标题或 BV 号" aria-label="搜索标题或 BV 号"><button v-if="search" type="button" aria-label="清除搜索" @click="search = ''">×</button></label>
         <div class="sync-control"><button class="secondary-button" type="button" :disabled="!selectedCreator" @click="openSync">视频同步配置</button><span>{{ selectedCreator ? '从 B 站读取最新视频' : '选择一位 UP 主后可同步' }}</span></div>
       </div>
+      <label class="select-control"><span>视频分类</span><select v-model="categoryFilter"><option value="">全部分类</option><option v-if="categoryFilter && !videoCategories.some(item => item.id === categoryFilter)" :value="categoryFilter">原筛选分类已删除</option><option v-for="category in videoCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
       <label class="select-control"><span>排序</span><select v-model="sortBy"><option value="published">发布时间从新到旧</option><option value="views">播放量从高到低</option><option value="title">标题</option></select></label>
       <div class="results-heading"><h2>视频列表</h2><span>当前筛选 <strong>{{ filteredVideos.length }}</strong> 个视频</span></div>
       <div v-if="filteredVideos.length" class="table-wrap">
-        <table><thead><tr><th>视频</th><th>UP 主</th><th>分类</th><th>核心统计</th><th>领取</th><th>发布</th><th>内容状态</th><th>任务类型</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="video in filteredVideos" :key="video.id"><td class="video-cell"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td title="服务端尚未提供领取指标">—</td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
+        <table><thead><tr><th>视频</th><th>UP 主</th><th>B站分区</th><th>自定义分类</th><th>核心统计</th><th>领取</th><th>发布</th><th>内容状态</th><th>任务类型</th><th>操作</th></tr></thead>
+          <tbody><tr v-for="video in filteredVideos" :key="video.id"><td class="video-cell"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span></td><td><span v-for="id in video.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td title="服务端尚未提供领取指标">—</td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
         </table>
       </div>
       <div v-else-if="!loading && !loadError" class="empty-state"><span class="empty-icon" aria-hidden="true">▷</span><h2>没有找到匹配的视频</h2><p>{{ search ? '试试其他标题关键词或 BV 号。' : '当前 UP 主还没有可展示的视频。' }}</p><button v-if="search" class="clear-button" type="button" @click="search = ''">清除搜索条件</button></div>
@@ -353,7 +355,7 @@ onBeforeUnmount(() => {
               <p>时长 {{ formatDuration(preview.video.duration) }} · 作者快照 {{ preview.video.owner_name || preview.creator.name }}（{{ preview.video.owner_uid || preview.creator.uid }}）</p>
               <p class="video-description">{{ preview.video.description || '暂无简介' }}</p>
               <dl class="stats-grid"><template v-for="(value, key) in videoStatistics(preview.video)" :key="key"><dt>{{ statLabels[key] || key }}</dt><dd>{{ displayStat(value) }}</dd></template></dl>
-              <dl><dt>视频标题</dt><dd>{{ preview.video.title }}</dd><dt>BV 号</dt><dd>{{ preview.video.bvid }}</dd><dt>UP 主</dt><dd>{{ preview.creator.name }}</dd><dt>UID</dt><dd>{{ preview.creator.uid }}</dd><dt>分类 / 发布日期</dt><dd>{{ preview.video.category }} / {{ new Date(preview.video.publishedAt).toLocaleString('zh-CN') }}</dd><dt>播放</dt><dd>{{ preview.video.views }}</dd></dl>
+              <dl><dt>视频标题</dt><dd>{{ preview.video.title }}</dd><dt>BV 号</dt><dd>{{ preview.video.bvid }}</dd><dt>UP 主</dt><dd>{{ preview.creator.name }}</dd><dt>UID</dt><dd>{{ preview.creator.uid }}</dd><dt>B站分区 / 发布日期</dt><dd>{{ preview.video.category }} / {{ new Date(preview.video.publishedAt).toLocaleString('zh-CN') }}</dd><dt>播放</dt><dd>{{ preview.video.views }}</dd></dl>
               <p>{{ creators.some(creator => creator.uid === preview?.creator.uid) ? '将关联已有 UP 主。' : '确认后将自动导入这位 UP 主。' }}新视频任务默认为待配置。</p>
             </section>
             <p v-if="error" class="form-error" role="alert">{{ error }}</p>
@@ -369,7 +371,8 @@ onBeforeUnmount(() => {
           </header>
           <section class="video-profile">
             <div class="profile-cover"><img v-if="selectedVideo.cover_url && !failedImages[selectedVideo.cover_url]" :src="selectedVideo.cover_url" :alt="selectedVideo.title" referrerpolicy="no-referrer" @error="failedImages[selectedVideo.cover_url] = true"><span v-else>暂无封面</span></div>
-            <p>{{ selectedVideo.category }} · {{ formatDuration(selectedVideo.duration) }} · {{ new Date(selectedVideo.publishedAt).toLocaleString('zh-CN') }}</p>
+            <p>B站分区 {{ selectedVideo.category }} · {{ formatDuration(selectedVideo.duration) }} · {{ new Date(selectedVideo.publishedAt).toLocaleString('zh-CN') }}</p>
+            <p>自定义分类 <span v-for="id in selectedVideo.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!selectedVideo.categoryIds.length">—</span></p>
             <p class="owner-line"><img v-if="selectedVideo.owner_avatar_url && !failedImages[selectedVideo.owner_avatar_url]" :src="selectedVideo.owner_avatar_url" alt="作者头像" referrerpolicy="no-referrer" @error="failedImages[selectedVideo.owner_avatar_url] = true"><span v-else class="avatar-fallback">{{ Array.from(selectedVideo.owner_name || creatorNames.get(selectedVideo.uid) || '?')[0] }}</span>作者 {{ selectedVideo.owner_name || creatorNames.get(selectedVideo.uid) }}（{{ selectedVideo.owner_uid || selectedVideo.uid }}）</p>
             <h3>视频简介</h3><p class="video-description">{{ selectedVideo.description || '暂无简介' }}</p>
             <h3>全部统计</h3><dl class="stats-grid"><template v-for="(value, key) in videoStatistics(selectedVideo)" :key="key"><dt>{{ statLabels[key] || key }} <small>{{ key }}</small></dt><dd>{{ displayStat(value) }}</dd></template></dl>
@@ -406,8 +409,14 @@ onBeforeUnmount(() => {
             <template v-if="editorMode === 'info'">
               <p class="identity-note">BV 号 {{ editingVideo.bvid }} · UP 主 {{ creatorNames.get(editingVideo.uid) ?? editingVideo.uid }}（{{ editingVideo.uid }}）</p>
               <label>视频标题<input v-model="draftInfo.title" required></label>
-              <label>分类<input v-model="draftInfo.category" required></label>
-              <section class="parse-preview"><p>以下上游资料将保留，保存仅修改标题和分类。</p><p>时长 {{ formatDuration(editingVideo.duration) }} · 作者 {{ editingVideo.owner_name || creatorNames.get(editingVideo.uid) }}</p><p class="video-description">{{ editingVideo.description || '暂无简介' }}</p><details><summary>封面、作者及完整统计</summary><pre>{{ JSON.stringify({ cover_url: editingVideo.cover_url, owner: editingVideo.owner, stat: videoStatistics(editingVideo) }, null, 2) }}</pre></details></section>
+              <label>B站分区<input v-model="draftInfo.category" required></label>
+              <fieldset class="category-options" aria-label="视频分类，可多选">
+                <legend>视频分类，可多选</legend>
+                <label v-for="category in videoCategories" :key="category.id" class="category-option"><input v-model="draftInfo.categoryIds" type="checkbox" :value="category.id">{{ category.name }}</label>
+                <p v-if="!videoCategories.length" class="identity-note">暂无视频分类，请先在分类管理页创建。</p>
+              </fieldset>
+              <p class="identity-note">分类在独立的分类管理页维护。</p>
+              <section class="parse-preview"><p>以下上游资料将保留，保存修改标题、B站分区与自定义分类。</p><p>时长 {{ formatDuration(editingVideo.duration) }} · 作者 {{ editingVideo.owner_name || creatorNames.get(editingVideo.uid) }}</p><p class="video-description">{{ editingVideo.description || '暂无简介' }}</p><details><summary>封面、作者及完整统计</summary><pre>{{ JSON.stringify({ cover_url: editingVideo.cover_url, owner: editingVideo.owner, stat: videoStatistics(editingVideo) }, null, 2) }}</pre></details></section>
             </template>
             <template v-else>
               <p v-if="!draftTasks.length" class="identity-note">暂未配置任务。可添加任务，或保存为空以恢复待配置状态。</p>
@@ -501,7 +510,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .video-info { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
 .video-info strong { max-width: 340px; overflow: hidden; color: #4d5260; font-size: 10px; font-weight: 550; text-overflow: ellipsis; }
 .video-info > span { color: #a6acb8; font-size: 9px; }
-.category-tag { padding: 4px 7px; border-radius: 4px; color: #82899a; background: #f4f5f8; font-size: 9px; }
+.category-tag { display: inline-block; margin: 0 5px 4px 0; padding: 4px 7px; border-radius: 4px; color: #82899a; background: #f4f5f8; font-size: 9px; }
 .status-tag { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border-radius: 4px; font-size: 9px; }
 .status-tag i { width: 5px; height: 5px; border-radius: 50%; }
 .status-tag.ready { color: #5e9c7c; background: #eff8f2; }.status-tag.ready i { background: #79bd98; }
@@ -516,6 +525,11 @@ tbody tr:last-child td { border-bottom: 0; }
 .secondary-button { color: #717989; background: #f4f5f8; }
 .add-form { display: grid; gap: 12px; padding-top: 16px; }
 .add-form label { display: grid; gap: 6px; color: #555b69; font-size: 12px; }
+.add-form select { min-height: 90px; padding: 9px; border: 1px solid #e8eaf0; border-radius: 6px; color: #4b5060; background: white; font: inherit; }
+.add-form .category-options { display: block; min-width: 0; max-height: 180px; overflow-y: auto; margin: 0; padding: 8px; border: 1px solid #e8eaf0; border-radius: 6px; }
+.category-options legend { padding: 0 4px; color: #555b69; font-size: 12px; }
+.add-form .category-option { display: flex; align-items: flex-start; gap: 8px; padding: 8px; line-height: 1.6; overflow-wrap: anywhere; cursor: pointer; }
+.add-form .category-option input { flex: none; width: 14px; height: 14px; min-height: 0; margin: 2px 0 0; padding: 0; accent-color: #e77d9d; }
 .add-form input, .add-form textarea { box-sizing: border-box; width: 100%; min-width: 0; padding: 9px; border: 1px solid #e8eaf0; border-radius: 6px; color: #4b5060; background: white; font: inherit; }
 .add-form textarea { resize: vertical; min-height: 70px; }
 .add-form input:focus, .add-form textarea:focus { outline: 2px solid #e49ab0; outline-offset: 1px; }

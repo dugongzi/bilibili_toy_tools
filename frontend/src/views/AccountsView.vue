@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { syncProgressText, type SyncProgress } from '../utils/api'
 import { RouterLink } from 'vue-router'
-import { creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, importWorkCreator, renameWorkCreator, deleteWorkCreator, syncWorkLatestVideos } from '../utils/demo'
+import { creatorCategories, creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, importWorkCreator, renameWorkCreator, deleteWorkCreator, syncWorkLatestVideos } from '../utils/demo'
 import { parseCreatorUid } from '../utils/benchmark'
 
 const busy = ref(false)
@@ -31,6 +31,9 @@ const notice = ref('')
 const editingUid = ref<string | null>(null)
 const deletingUid = ref<string | null>(null)
 const editName = ref('')
+const editCategoryIds = ref<string[]>([])
+const categoryFilter = ref('')
+const filteredCreators = computed(() => creators.value.filter(creator => !categoryFilter.value || creator.categoryIds.includes(categoryFilter.value)))
 const selectedCreator = computed(() => creators.value.find(creator => creator.uid === deletingUid.value))
 const videoCounts = computed(() => new Map(creators.value.map((creator) => [creator.uid, videos.value.filter((video) => video.uid === creator.uid).length])))
 
@@ -65,6 +68,7 @@ onMounted(() => { void refreshWorkData() })
 function openEdit(uid: string, name: string) {
   editingUid.value = uid
   editName.value = name
+  editCategoryIds.value = [...(creators.value.find(item => item.uid === uid)?.categoryIds ?? [])]
   error.value = ''
 }
 
@@ -77,8 +81,8 @@ async function saveName() {
   const creator = creators.value.find(item => item.uid === editingUid.value)
   if (!creator) return
   await operate(async () => {
-    await renameWorkCreator(creator, name)
-    notice.value = '显示名称已更新。'
+    await renameWorkCreator(creator, name, editCategoryIds.value)
+    notice.value = '显示名称和账号分类已更新。'
   })
 }
 
@@ -136,13 +140,15 @@ async function syncCreator() {
     <div v-if="loadError || error" class="storage-error" role="alert">{{ loadError || error }} <button :disabled="loading || busy" @click="closeDialogs(); refreshWorkData()">刷新数据</button></div>
     <fieldset :disabled="loading || busy" style="border: 0; padding: 0; margin: 0">
     <div v-if="notice" class="notice" role="status"><span>{{ notice }}</span><button type="button" aria-label="关闭提示" @click="notice = ''">×</button></div>
+    <label class="category-filter">账号分类 <select v-model="categoryFilter"><option value="">全部分类</option><option v-if="categoryFilter && !creatorCategories.some(item => item.id === categoryFilter)" :value="categoryFilter">原筛选分类已删除</option><option v-for="category in creatorCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
     <section class="account-grid" aria-label="UP 主列表">
-      <article v-for="creator in creators" :key="creator.uid" class="account-card">
+      <article v-for="creator in filteredCreators" :key="creator.uid" class="account-card">
         <div class="card-heading">
           <span class="avatar" :style="{ background: creator.color }"><img v-if="creator.avatar_url && failedAvatars[creator.id] !== creator.avatar_url" :src="creator.avatar_url" :alt="`${creator.name}的头像`" referrerpolicy="no-referrer" @error="failedAvatars[creator.id] = creator.avatar_url"><template v-else>{{ creator.initials }}</template></span>
           <div class="creator-name"><h2>{{ creator.name }}</h2><p>{{ creator.uid.startsWith('demo-') ? 'UID 待解析' : `UID ${creator.uid}` }}</p></div>
 
         </div>
+        <p class="profile-text"><span v-for="id in creator.categoryIds" :key="id" class="category-tag">{{ creatorCategories.find(category => category.id === id)?.name }}</span><span v-if="!creator.categoryIds.length">暂无账号分类</span></p>
         <p class="profile-text">{{ creator.signature || '暂无签名' }}</p>
         <p class="profile-text official">{{ creator.official_title || (creator.official_type >= 0 || creator.official_role > 0 ? 'B站认证' : '暂无认证') }}<span v-if="creator.official_description"> · {{ creator.official_description }}</span></p>
         <div class="stats">
@@ -159,6 +165,7 @@ async function syncCreator() {
           <button class="text-button" type="button" @click="deletingUid = creator.uid">删除</button>
         </div>
       </article>
+      <p v-if="!loading && !loadError && creators.length > 0 && !filteredCreators.length" class="profile-text">没有符合分类筛选的账号。</p>
       <div v-if="!loading && !loadError && creators.length === 0" class="empty-state"><span class="empty-icon">♙</span><h2>还没有导入 UP 主</h2><p>导入一个账号后，即可在这里查看同步信息。</p><button class="text-button" type="button" @click="openImport">导入 UP 主</button></div>
     </section>
     <div v-if="syncUid !== null" class="modal-backdrop">
@@ -188,10 +195,16 @@ async function syncCreator() {
     <div v-if="editingUid !== null" class="modal-backdrop">
       <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="edit-title">
         <button v-if="error" type="button" @click="closeDialogs(); refreshWorkData()">刷新数据并重新编辑</button>
-        <header class="dialog-heading"><h2 id="edit-title">编辑显示名称</h2><button class="close-button" type="button" aria-label="关闭" @click="closeDialogs">×</button></header>
+        <header class="dialog-heading"><h2 id="edit-title">编辑账号</h2><button class="close-button" type="button" aria-label="关闭" @click="closeDialogs">×</button></header>
         <form @submit.prevent="saveName">
           <label for="creator-name">显示名称</label>
           <input id="creator-name" v-model="editName" type="text" autocomplete="off">
+          <fieldset class="category-options" aria-label="账号分类，可多选">
+            <legend>账号分类，可多选</legend>
+            <label v-for="category in creatorCategories" :key="category.id" class="category-option"><input v-model="editCategoryIds" type="checkbox" :value="category.id">{{ category.name }}</label>
+            <p v-if="!creatorCategories.length" class="demo-hint">暂无账号分类，请先在分类管理页创建。</p>
+          </fieldset>
+          <p class="demo-hint">分类在独立的分类管理页维护。</p>
           <p v-if="error" class="form-error" role="alert">{{ error }}</p>
           <footer class="dialog-actions"><button class="secondary-button" type="button" @click="closeDialogs">取消</button><button class="primary-button" type="submit">确认</button></footer>
         </form>
@@ -211,6 +224,9 @@ async function syncCreator() {
 
 <style scoped>
 .accounts-page { max-width: 1560px; margin: 0 auto; }
+.category-filter { display: block; margin-bottom: 18px; font-size: 12px; color: #858c9a; }
+select { padding: 8px; border: 1px solid #e8eaf0; border-radius: 6px; background: white; color: #555b69; font: inherit; }
+.category-tag { display: inline-block; margin: 0 6px 4px 0; padding: 4px 7px; border-radius: 4px; color: #ac5875; background: #fff0f5; }
 .sync-progress { margin: 0 0 17px; align-items: flex-start; overflow-wrap: anywhere; }
 .sync-progress ol { margin: 10px 0 0; padding-left: 20px; line-height: 1.8; }
 .sync-progress p { margin-top: 6px; }
@@ -265,6 +281,10 @@ button, input { font: inherit; }
 .dialog input { width: 100%; box-sizing: border-box; min-height: 39px; padding: 0 11px; border: 1px solid #e8eaf0; border-radius: 6px; outline: none; color: #4b5060; font-size: 11px; }
 .dialog input:focus { border-color: #e79ab1; box-shadow: 0 0 0 3px #fceef3; }
 .dialog input::placeholder { color: #b6bbc5; }
+.dialog .category-options { min-width: 0; max-height: 180px; overflow-y: auto; margin: 16px 0 0; padding: 8px; border: 1px solid #e8eaf0; border-radius: 6px; }
+.category-options legend { padding: 0 4px; color: #555b69; font-size: 11px; }
+.dialog .category-option { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 8px; line-height: 1.6; overflow-wrap: anywhere; cursor: pointer; }
+.dialog .category-option input { flex: none; width: 14px; height: 14px; min-height: 0; margin: 2px 0 0; padding: 0; accent-color: #e77d9d; }
 .form-error { margin-top: 10px; color: #d45f76; font-size: 10px; }
 .demo-hint { margin-top: 13px; color: #a4aab6; font-size: 10px; line-height: 1.6; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 23px; }

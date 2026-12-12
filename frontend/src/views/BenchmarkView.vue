@@ -3,11 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { formatDuration, videoStatistics, displayStat, statLabels, syncProgressText, type SyncProgress } from '../utils/api'
 import type { BenchmarkVideo } from '../utils/benchmark'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import {
-  addBenchmarkCreator, benchmarkCategories, benchmarkCreators, benchmarkIdentity, benchmarkVideos, clearBenchmarkData, loadBenchmarkData, syncBenchmarkCreator, importBenchmarkVideo,
-  createBenchmarkCategory, creatorName, deleteBenchmarkCategory, deleteBenchmarkCreator, parseCreatorUid,
-  renameBenchmarkCategory, updateBenchmarkCreator,
-} from '../utils/benchmark'
+import { createBenchmarkStore, creatorName, parseCreatorUid, updateBenchmarkVideo, deleteBenchmarkVideo } from '../utils/benchmark'
+const { addBenchmarkCreator, benchmarkVideoCategories, benchmarkCategories, benchmarkCreators, benchmarkIdentity, benchmarkVideos, loadBenchmarkData, loadVideos, syncBenchmarkCreator, importBenchmarkVideo,
+  deleteBenchmarkCreator, updateBenchmarkCreator, summary, resourceErrors, videoTotal } = createBenchmarkStore()
 
 const route = useRoute()
 const router = useRouter()
@@ -18,15 +16,12 @@ const notice = ref('')
 const failedAvatars = ref<Record<string, string>>({})
 const error = ref('')
 const creatorLink = ref('')
-const categoryName = ref('')
+const videoCategoryFilter = ref('')
 const creatorFilter = ref('')
 const categoryFilter = ref('')
 const editingCreator = ref<string | null>(null)
-const editingCategory = ref<string | null>(null)
 const deletingCreator = ref<string | null>(null)
-const deletingCategory = ref<string | null>(null)
 const creatorDraft = ref({ name: '', categoryIds: [] as string[] })
-const categoryDraft = ref('')
 const page = computed(() => route.path.split('/').pop())
 const selectedUid = computed({
   get: () => typeof route.query.up === 'string' ? route.query.up : '',
@@ -37,28 +32,38 @@ const selectedUid = computed({
     void router.replace({ query })
   },
 })
-const filteredVideos = computed(() => {
-  const keyword = search.value.trim().toLocaleLowerCase()
-  return benchmarkVideos.value.filter(video => (!selectedUid.value || video.uid === selectedUid.value)
-    && (!keyword || `${video.title} ${video.bvid}`.toLocaleLowerCase().includes(keyword)))
-})
+const videoPage = ref(1)
+const sortBy = ref('published_at')
+const sortDirection = ref('desc')
+const creatorPage = ref(1)
+const creatorSearch = ref('')
+const adderSearch = ref('')
+const filteredVideos = computed(() => benchmarkVideos.value)
 const filteredCreators = computed(() => benchmarkCreators.value.filter(creator =>
   (!creatorFilter.value || creatorFilter.value === 'mine' && creator.createdBy === benchmarkIdentity.value.id || creator.createdBy === creatorFilter.value)
-  && (!categoryFilter.value || creator.categoryIds.includes(categoryFilter.value)),
+  && (!categoryFilter.value || creator.categoryIds.includes(categoryFilter.value))
+  && (!creatorSearch.value.trim() || `${creator.name} ${creator.uid}`.toLocaleLowerCase().includes(creatorSearch.value.trim().toLocaleLowerCase())),
 ))
+const pagedCreators = computed(() => filteredCreators.value.slice((creatorPage.value - 1) * 50, creatorPage.value * 50))
+watch([creatorSearch, creatorFilter, categoryFilter], () => { creatorPage.value = 1 })
+watch(() => filteredCreators.value.length, count => { creatorPage.value = Math.max(1, Math.min(creatorPage.value, Math.ceil(count / 50))) })
+const accountStats = computed(() => new Map(summary.value?.creators.map(item => [item.uid, item]) ?? []))
 const creatorNames = computed(() => new Map(benchmarkCreators.value.map(creator => [creator.uid, creator.name])))
-const adders = computed(() => [...new Map(benchmarkCreators.value.map(creator => [creator.createdBy, { id: creator.createdBy, name: creatorName(creator) }])).values()])
+const adders = computed(() => [...new Map(benchmarkCreators.value.map(creator => [creator.createdBy, { id: creator.createdBy, name: creatorName(creator) }])).values()].filter(item => item.id === creatorFilter.value || `${item.name} ${item.id}`.toLocaleLowerCase().includes(adderSearch.value.trim().toLocaleLowerCase())))
 const metrics = computed(() => [
-  { title: '对标 UP 主', value: benchmarkCreators.value.length },
-  { title: '对标视频', value: benchmarkVideos.value.length },
-  { title: '累计播放', value: benchmarkVideos.value.reduce((sum, video) => sum + video.views, 0) },
-  { title: '累计点赞', value: benchmarkVideos.value.reduce((sum, video) => sum + video.likes, 0) },
+  { title: '对标 UP 主', value: summary.value?.creator_count },
+  { title: '已收录视频', value: summary.value?.video_count },
+  { title: '收录视频播放合计', value: summary.value?.views },
+  { title: '收录视频点赞合计', value: summary.value?.likes },
 ])
 
 const loading = ref(false)
 const busy = ref(false)
 const syncEvents = ref<SyncProgress[]>([])
 const syncingName = ref('')
+const syncCollapsed = ref(false)
+const syncFailed = ref(false)
+const lastSync = ref<{ uid: string; limit: number } | null>(null)
 let syncController: AbortController | undefined
 onBeforeUnmount(() => syncController?.abort())
 const syncUid = ref<string | null>(null)
@@ -79,26 +84,70 @@ async function syncCreator() {
   await mutate(async () => {
     syncingName.value = creatorNames.value.get(uid) ?? uid
     syncEvents.value = []
+    syncCollapsed.value = false
+    syncFailed.value = false
+    lastSync.value = { uid, limit }
     const controller = new AbortController()
     syncController = controller
     try {
       syncUid.value = null
       count = await syncBenchmarkCreator(uid, limit, event => syncEvents.value.push(event), controller.signal)
       if (controller.signal.aborted) throw new Error('同步已中止')
+    } catch (cause) {
+      syncFailed.value = true
+      throw cause
     } finally { syncController = undefined }
-  }, () => `已同步 ${count} 条视频。`)
+  }, () => `服务端已确认事务提交，本次同步 ${count} 条视频（含已有视频更新）。`)
+}
+async function retrySync() {
+  if (!lastSync.value) return
+  await reload()
+  if (resourceErrors.value['账号']) return
+  syncUid.value = lastSync.value.uid
+  syncLimit.value = lastSync.value.limit
+  await syncCreator()
 }
 const videoBvid = ref('')
+const showImportVideo = ref(false)
+const importUid = ref('')
+function openVideoImport() {
+  if (busy.value || loading.value) return
+  importUid.value = ''
+  videoBvid.value = ''
+  error.value = ''
+  showImportVideo.value = true
+}
+function closeVideoImport() {
+  if (busy.value) return
+  showImportVideo.value = false
+  error.value = ''
+}
+let reloadSequence = 0
+let videoLoadSequence = 0
+async function refreshVideos() {
+  const sequence = ++videoLoadSequence
+  loading.value = true
+  try {
+    await loadVideos(videoPage.value, { uid: selectedUid.value, search: search.value.trim(), sort: sortBy.value, direction: sortDirection.value, ...(videoCategoryFilter.value ? { category_id: videoCategoryFilter.value } : {}) })
+    if (sequence === videoLoadSequence && !resourceErrors.value['视频'] && videoPage.value > 1 && (videoPage.value - 1) * 50 >= videoTotal.value) {
+      videoPage.value = Math.max(1, Math.ceil(videoTotal.value / 50))
+      await refreshVideos()
+    }
+  } finally { if (sequence === videoLoadSequence) loading.value = false }
+}
 async function reload() {
+  const sequence = ++reloadSequence
   selectedVideo.value = null
   loading.value = true
   error.value = ''
-  try { await loadBenchmarkData() }
-  catch (cause) {
-    clearBenchmarkData()
-    error.value = cause instanceof Error ? cause.message : '数据加载失败。'
-  } finally { loading.value = false }
+  await loadBenchmarkData()
+  if (sequence !== reloadSequence) return
+  if (page.value === 'videos') await refreshVideos()
+  else loading.value = false
 }
+watch([search, selectedUid, sortBy, sortDirection, videoCategoryFilter], () => { videoPage.value = 1; if (page.value === 'videos') void refreshVideos() })
+watch(videoPage, () => { if (page.value === 'videos') void refreshVideos() })
+watch(page, () => { if (page.value === 'videos') void refreshVideos() })
 async function mutate(action: () => Promise<void>, message: string | (() => string)) {
   if (busy.value || loading.value) return
   busy.value = true
@@ -119,18 +168,15 @@ async function importCreator() {
     creatorLink.value = ''
   }, '账号已导入，重复导入会保留首次添加人。')
 }
-async function createCategory() {
-  await mutate(async () => {
-    await createBenchmarkCategory(categoryName.value)
-    categoryName.value = ''
-  }, '分类已创建。')
-}
 async function importVideo() {
   await mutate(async () => {
-    if (!selectedUid.value) throw new Error('请选择 UP 主。')
-    await importBenchmarkVideo(selectedUid.value, videoBvid.value.trim())
+    const uid = importUid.value
+    const bvid = videoBvid.value.trim()
+    if (!uid || !benchmarkCreators.value.some(creator => creator.uid === uid)) throw new Error('请选择有效的导入目标 UP 主。')
+    if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) throw new Error('请输入有效的 BV 号（BV 开头，共 12 位）。')
+    await importBenchmarkVideo(uid, bvid)
     videoBvid.value = ''
-  }, '视频已导入。')
+  }, '视频已导入，列表筛选、搜索和排序保持不变。若未显示，请调整筛选或搜索条件。')
 }
 function openCreatorEdit(uid: string, name: string, categoryIds: string[]) {
   editingCreator.value = uid
@@ -144,22 +190,34 @@ function saveCreator() {
   if (!uid) return
   void mutate(() => updateBenchmarkCreator(uid, name, creatorDraft.value.categoryIds), 'UP 主信息已更新。')
 }
-function openCategoryEdit(id: string, name: string) {
-  editingCategory.value = id
-  categoryDraft.value = name
+const editingVideo = ref<BenchmarkVideo | null>(null)
+const deletingVideo = ref<BenchmarkVideo | null>(null)
+const videoDraft = ref({ title: '', category: '', categoryIds: [] as string[] })
+function openVideoEdit(video: BenchmarkVideo) {
+  editingVideo.value = video
+  videoDraft.value = { title: video.title, category: video.category, categoryIds: [...video.categoryIds] }
   error.value = ''
 }
-function saveCategory() {
-  const id = editingCategory.value
-  if (!id) return
-  void mutate(() => renameBenchmarkCategory(id, categoryDraft.value), '分类已更新。')
+async function saveVideo() {
+  const video = editingVideo.value
+  const title = videoDraft.value.title.trim()
+  const category = videoDraft.value.category.trim()
+  if (!video || !title || !category) { error.value = '请填写标题和分区，内容不能只有空白。'; return }
+  await mutate(() => updateBenchmarkVideo(video, title, category, videoDraft.value.categoryIds), '视频标题、B站分区和自定义分类已更新。')
+}
+async function confirmDeleteCreator() {
+  const uid = deletingCreator.value
+  if (!uid) return
+  let count = 0
+  await mutate(async () => { count = (await deleteBenchmarkCreator(uid)).deleted_videos }, () => `已删除 1 个 UP 主及 ${count} 条关联视频。`)
 }
 function closeDialogs() {
+  showImportVideo.value = false
+  editingVideo.value = null
+  deletingVideo.value = null
   syncUid.value = null
   editingCreator.value = null
-  editingCategory.value = null
   deletingCreator.value = null
-  deletingCategory.value = null
   error.value = ''
 }
 const menuVideo = ref<BenchmarkVideo | null>(null)
@@ -209,33 +267,66 @@ onBeforeUnmount(() => {
   <div class="benchmark-page">
     <header class="page-heading"><h1>{{ route.meta.title }}</h1><button type="button" class="secondary-button" :disabled="loading || busy" @click="reload">刷新数据</button></header>
     <div v-if="error" class="storage-error" role="alert">{{ error }}</div>
+    <div v-for="(message, resource) in resourceErrors" :key="resource" class="storage-error" role="alert">{{ resource }}加载失败 · {{ message }}。已成功加载的数据仍保留。<button type="button" class="text-button" :disabled="busy || loading" @click="resource === '视频' ? refreshVideos() : reload()">重试</button></div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="loading || (busy && !syncController)" class="notice" role="status">{{ busy ? '正在提交，请稍候…' : '正在加载共享数据…' }}</p>
     <section v-if="syncingName" class="notice sync-progress" aria-label="同步进度">
-      <strong>{{ syncingName }} · 同步进度</strong><p v-if="busy">离开页面会中止同步，已提交的数据会保留。</p>
-      <ol role="log" aria-live="polite"><li v-for="(event, index) in syncEvents" :key="index">{{ syncProgressText(event) }}</li></ol>
-      <button type="button" class="text-button" :disabled="busy" @click="syncingName = ''; syncEvents = []">关闭</button>
+      <strong>{{ syncingName }} · 同步进度</strong><button type="button" class="text-button" @click="syncCollapsed = !syncCollapsed">{{ syncCollapsed ? '展开日志' : '收起日志' }}</button>
+      <p v-if="busy">收起日志不会取消同步。详情读取数量不代表写入数量，只有服务端完成确认才表示事务已提交。离开页面后如连接中断，请刷新确认结果。</p>
+      <ol v-show="!syncCollapsed" role="log" aria-live="polite"><li v-for="(event, index) in syncEvents" :key="index">{{ syncProgressText(event) }}</li></ol>
+      <p v-if="syncFailed">未收到成功提交确认，不能确认本次写入数量。请刷新确认服务端结果后重试。</p>
+      <button v-if="syncFailed" type="button" class="text-button" :disabled="busy || loading" @click="reload">刷新确认结果</button>
+      <button v-if="syncFailed" type="button" class="text-button" :disabled="busy || loading" @click="retrySync">刷新账号后重试同步</button>
+      <button type="button" class="text-button" :disabled="busy" @click="syncingName = ''; syncEvents = []">关闭日志</button>
     </section>
-    <fieldset :disabled="loading || busy" style="border: 0; padding: 0; margin: 0; min-width: 0">
-    <template v-if="!loading && page === 'dashboard'">
-      <div class="metrics"><section v-for="metric in metrics" :key="metric.title" class="panel metric"><h2>{{ metric.title }}</h2><strong>{{ metric.value.toLocaleString('zh-CN') }}</strong></section></div>
-      <section class="panel"><h2>对标账号表现</h2><div class="table-wrap"><table><thead><tr><th>UP 主</th><th>粉丝</th><th>本地收录数</th><th>累计播放</th></tr></thead><tbody><tr v-for="creator in benchmarkCreators" :key="creator.uid"><td>{{ creator.name }}</td><td>{{ creator.followers.toLocaleString('zh-CN') }}</td><td>{{ benchmarkVideos.filter(video => video.uid === creator.uid).length }}</td><td>{{ benchmarkVideos.filter(video => video.uid === creator.uid).reduce((sum, video) => sum + video.views, 0).toLocaleString('zh-CN') }}</td></tr></tbody></table></div></section>
+    <fieldset :disabled="busy" style="border: 0; padding: 0; margin: 0; min-width: 0">
+    <template v-if="page === 'dashboard'">
+      <div class="metrics"><section v-for="metric in metrics" :key="metric.title" class="panel metric"><h2>{{ metric.title }}</h2><strong>{{ metric.value?.toLocaleString('zh-CN') ?? '—' }}</strong></section></div>
+      <section class="panel"><h2>对标账号表现 · 已收录视频统计快照</h2><p class="snapshot-note">仅统计服务端已收录视频的最近保存数据，不代表 UP 主全部投稿的实时总量。</p><div class="table-wrap"><table><thead><tr><th>UP 主</th><th>粉丝</th><th>本地收录数</th><th>累计播放</th></tr></thead><tbody><tr v-for="creator in benchmarkCreators" :key="creator.uid"><td>{{ creator.name }}</td><td>{{ creator.followers.toLocaleString('zh-CN') }}</td><td>{{ accountStats.get(creator.uid)?.video_count ?? '—' }}</td><td>{{ accountStats.get(creator.uid)?.views.toLocaleString('zh-CN') ?? '—' }}</td></tr></tbody></table></div></section>
     </template>
-    <section v-else-if="!loading && page === 'accounts'" class="panel">
+    <section v-else-if="page === 'accounts'" class="panel">
       <div class="section-heading"><h2>对标 UP 主列表</h2></div>
       <form class="toolbar" @submit.prevent="importCreator"><label>UP 主主页链接<input v-model="creatorLink" placeholder="https://space.bilibili.com/数字UID"></label><button class="primary-button" type="submit">导入 UP 主</button><span>从 B 站读取账号资料</span></form>
-      <form class="toolbar" @submit.prevent="createCategory"><label>新增分类<input v-model="categoryName" placeholder="输入分类名称"></label><button class="secondary-button" type="submit">创建分类</button></form>
-      <div class="category-list"><span>分类管理</span><span v-for="category in benchmarkCategories" :key="category.id" class="category-chip">{{ category.name }} <button type="button" :aria-label="`编辑${category.name}`" @click="openCategoryEdit(category.id, category.name)">编辑</button><button type="button" :aria-label="`删除${category.name}`" @click="deletingCategory = category.id">删除</button></span></div>
-      <div class="filters"><label>添加人<select v-model="creatorFilter"><option value="">全部用户</option><option value="mine">我添加的</option><option v-for="adder in adders" :key="adder.id" :value="adder.id">{{ adder.name }}</option></select></label><label>分类<select v-model="categoryFilter"><option value="">全部分类</option><option v-for="category in benchmarkCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label></div>
-      <div class="table-wrap"><table><thead><tr><th>UP 主</th><th>UID</th><th>分类</th><th>粉丝</th><th>B站投稿数</th><th>B站获赞数</th><th>本地收录数</th><th>添加人</th><th>添加时间</th><th>操作</th></tr></thead><tbody><tr v-for="creator in filteredCreators" :key="creator.uid"><td class="creator-name"><div class="creator-heading"><span class="avatar"><img v-if="creator.avatar_url && failedAvatars[creator.id] !== creator.avatar_url" :src="creator.avatar_url" :alt="`${creator.name}的头像`" referrerpolicy="no-referrer" @error="failedAvatars[creator.id] = creator.avatar_url"><template v-else>{{ Array.from(creator.name)[0] }}</template></span><a :href="`https://space.bilibili.com/${creator.uid}`" target="_blank" rel="noopener noreferrer">{{ creator.name }}</a></div><p class="profile-text">{{ creator.signature || '暂无签名' }}</p><p class="profile-text official">{{ creator.official_title || (creator.official_type >= 0 || creator.official_role > 0 ? 'B站认证' : '暂无认证') }}<span v-if="creator.official_description"> · {{ creator.official_description }}</span></p></td><td>{{ creator.uid }}</td><td>{{ creator.categoryIds.map(id => benchmarkCategories.find(category => category.id === id)?.name).filter(Boolean).join('、') || '—' }}</td><td>{{ creator.followers.toLocaleString('zh-CN') }}</td><td>{{ creator.archive_count.toLocaleString('zh-CN') }}</td><td>{{ creator.total_likes.toLocaleString('zh-CN') }}</td><td>{{ benchmarkVideos.filter(video => video.uid === creator.uid).length }}</td><td>{{ creatorName(creator) }}</td><td>{{ new Date(creator.createdAt).toLocaleString('zh-CN') }}</td><td class="row-actions"><RouterLink class="action-link" :to="{ path: '/benchmark/videos', query: { up: creator.uid } }">查看视频</RouterLink><button class="text-button" type="button" @click="openSync(creator.uid)">视频同步配置</button><button class="text-button" type="button" @click="openCreatorEdit(creator.uid, creator.name, creator.categoryIds)">编辑</button><button class="text-button" type="button" @click="deletingCreator = creator.uid">删除</button></td></tr></tbody></table><p v-if="!filteredCreators.length" class="empty-state">没有符合筛选条件的对标 UP 主。</p></div>
+      <div class="filters"><label>搜索账号<input v-model="creatorSearch" type="search" placeholder="名称或 UID"></label><label>搜索添加人选项<input v-model="adderSearch" type="search" placeholder="输入添加人名称或 ID"></label><label>添加人<select v-model="creatorFilter"><option value="">全部用户</option><option value="mine">我添加的</option><option v-for="adder in adders" :key="adder.id" :value="adder.id">{{ adder.name }}</option></select></label><label>分类<select v-model="categoryFilter"><option value="">全部分类</option><option v-if="categoryFilter && !benchmarkCategories.some(item => item.id === categoryFilter)" :value="categoryFilter">原筛选分类已删除</option><option v-for="category in benchmarkCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label></div>
+      <div class="table-wrap"><table><thead><tr><th>UP 主</th><th>UID</th><th>分类</th><th>粉丝</th><th>B站投稿数</th><th>B站获赞数</th><th>本地收录数</th><th>添加人</th><th>添加时间</th><th>操作</th></tr></thead><tbody><tr v-for="creator in pagedCreators" :key="creator.uid"><td class="creator-name"><div class="creator-heading"><span class="avatar"><img v-if="creator.avatar_url && failedAvatars[creator.id] !== creator.avatar_url" :src="creator.avatar_url" :alt="`${creator.name}的头像`" referrerpolicy="no-referrer" @error="failedAvatars[creator.id] = creator.avatar_url"><template v-else>{{ Array.from(creator.name)[0] }}</template></span><a :href="`https://space.bilibili.com/${creator.uid}`" target="_blank" rel="noopener noreferrer">{{ creator.name }}</a></div><p class="profile-text">{{ creator.signature || '暂无签名' }}</p><p class="profile-text official">{{ creator.official_title || (creator.official_type >= 0 || creator.official_role > 0 ? 'B站认证' : '暂无认证') }}<span v-if="creator.official_description"> · {{ creator.official_description }}</span></p></td><td>{{ creator.uid }}</td><td><span v-for="id in creator.categoryIds" :key="id" class="category-chip">{{ benchmarkCategories.find(category => category.id === id)?.name }}</span><span v-if="!creator.categoryIds.length">—</span></td><td>{{ creator.followers.toLocaleString('zh-CN') }}</td><td>{{ creator.archive_count.toLocaleString('zh-CN') }}</td><td>{{ creator.total_likes.toLocaleString('zh-CN') }}</td><td>{{ accountStats.get(creator.uid)?.video_count ?? '—' }}</td><td>{{ creatorName(creator) }}</td><td>{{ new Date(creator.createdAt).toLocaleString('zh-CN') }}</td><td class="row-actions"><RouterLink class="action-link" :to="{ path: '/benchmark/videos', query: { up: creator.uid } }">查看视频</RouterLink><button class="text-button" type="button" @click="openSync(creator.uid)">视频同步配置</button><button class="text-button" type="button" @click="openCreatorEdit(creator.uid, creator.name, creator.categoryIds)">编辑</button><button class="text-button" type="button" @click="deletingCreator = creator.uid">删除</button></td></tr></tbody></table><p v-if="!loading && !filteredCreators.length && !resourceErrors['账号']" class="empty-state">没有符合筛选条件的对标 UP 主。</p></div>
+      <nav class="pagination" aria-label="账号分页"><button type="button" class="secondary-button" :disabled="creatorPage <= 1" @click="creatorPage--">上一页</button><span>共 {{ filteredCreators.length }} 个账号，第 {{ creatorPage }} / {{ Math.max(1, Math.ceil(filteredCreators.length / 50)) }} 页</span><button type="button" class="secondary-button" :disabled="creatorPage * 50 >= filteredCreators.length" @click="creatorPage++">下一页</button></nav>
     </section>
-    <section v-else-if="!loading" class="panel">
-      <div class="filters"><label>UP 主<select v-model="selectedUid"><option value="">全部 UP 主</option><option v-for="creator in benchmarkCreators" :key="creator.uid" :value="creator.uid">{{ creator.name }}</option></select></label><label>搜索视频<input v-model="search" type="search" placeholder="搜索标题或 BV 号"></label></div>
-      <form class="toolbar" @submit.prevent="importVideo"><label>BV 号<input v-model="videoBvid" placeholder="选择 UP 主后输入 BV 号"></label><button class="primary-button" type="submit">导入视频</button></form>
-      <h2>对标视频 · {{ filteredVideos.length }}</h2>
-      <div v-if="filteredVideos.length" class="table-wrap"><table><thead><tr><th>视频</th><th>UP 主</th><th>核心统计</th><th>发布时间</th><th>操作</th></tr></thead><tbody><tr v-for="video in filteredVideos" :key="video.id"><td><div class="video-cell"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }} · {{ video.category }}</span></div></div></td><td>{{ creatorNames.get(video.uid) }}</td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }} · 点赞 {{ video.likes.toLocaleString('zh-CN') }}</span><span>收藏 {{ video.favorite.toLocaleString('zh-CN') }} · 投币 {{ video.coin.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span></div></td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><button class="text-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="benchmark-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody></table></div>
-      <p v-else class="empty-state" role="status">没有找到匹配的视频，请调整 UP 主或搜索关键词。</p>
+    <section v-else class="panel">
+      <div class="section-heading video-list-heading">
+        <div><h2>对标视频</h2><p class="snapshot-note">当前筛选共 {{ videoTotal }} 条，每页 50 条</p><p v-if="!benchmarkCreators.some(creator => creator.uid === selectedUid)" class="snapshot-note">选择一位 UP 主后可配置视频同步</p></div>
+        <div class="video-list-actions">
+          <button class="secondary-button" type="button" :disabled="loading || busy || !benchmarkCreators.some(creator => creator.uid === selectedUid)" @click="openSync(selectedUid)">视频同步配置</button>
+          <button class="primary-button" type="button" :disabled="loading || busy" @click="openVideoImport">导入视频</button>
+        </div>
+      </div>
+      <div class="filters video-filters" aria-label="视频筛选">
+        <label>筛选 UP 主<select v-model="selectedUid"><option value="">全部 UP 主</option><option v-if="selectedUid && !benchmarkCreators.some(item => item.uid === selectedUid)" :value="selectedUid">UID {{ selectedUid }}（原筛选账号）</option><option v-for="creator in benchmarkCreators" :key="creator.uid" :value="creator.uid">{{ creator.name }}</option></select></label>
+        <label>搜索视频<input v-model="search" type="search" placeholder="搜索标题或 BV 号"></label>
+        <label>视频分类<select v-model="videoCategoryFilter"><option value="">全部分类</option><option v-if="videoCategoryFilter && !benchmarkVideoCategories.some(item => item.id === videoCategoryFilter)" :value="videoCategoryFilter">原筛选分类已删除</option><option v-for="category in benchmarkVideoCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
+      </div>
+      <div class="filters video-sort" aria-label="视频排序">
+        <label>排序字段<select v-model="sortBy"><option value="published_at">发布时间</option><option value="views">播放量</option><option value="likes">点赞数</option><option value="favorite">收藏数</option></select></label>
+        <label>排序方向<select v-model="sortDirection"><option value="desc">{{ sortBy === 'published_at' ? '最新优先' : '从高到低' }}</option><option value="asc">{{ sortBy === 'published_at' ? '最早优先' : '从低到高' }}</option></select></label>
+      </div>
+      <p v-if="resourceErrors['视频']" class="snapshot-note">当前显示上次成功加载的视频，可能与当前筛选不同，请重试。</p>
+      <div v-if="filteredVideos.length" class="table-wrap"><table><thead><tr><th>视频</th><th>自定义分类</th><th>UP 主</th><th>核心统计</th><th>发布时间</th><th>操作</th></tr></thead><tbody><tr v-for="video in filteredVideos" :key="video.id"><td><div class="video-cell"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }} · B站分区 {{ video.category }}</span></div></div></td><td><span v-for="id in video.categoryIds" :key="id" class="category-chip">{{ benchmarkVideoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td>{{ creatorNames.get(video.uid) }}</td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }} · 点赞 {{ video.likes.toLocaleString('zh-CN') }}</span><span>收藏 {{ video.favorite.toLocaleString('zh-CN') }} · 投币 {{ video.coin.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span></div></td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><button class="text-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="benchmark-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody></table></div>
+      <p v-else-if="!loading && !resourceErrors['视频']" class="empty-state" role="status">没有找到匹配的视频，请调整 UP 主或搜索关键词。</p>
+      <nav class="pagination" aria-label="视频分页"><button type="button" class="secondary-button" :disabled="videoPage <= 1 || !!resourceErrors['视频']" @click="videoPage--">上一页</button><span>第 {{ videoPage }} / {{ Math.max(1, Math.ceil(videoTotal / 50)) }} 页</span><button type="button" class="secondary-button" :disabled="videoPage * 50 >= videoTotal || !!resourceErrors['视频']" @click="videoPage++">下一页</button></nav>
     </section>
+    <div v-if="showImportVideo" class="modal-backdrop">
+      <section class="dialog import-video-dialog" role="dialog" aria-modal="true" aria-labelledby="import-video-title">
+        <header class="dialog-heading"><h2 id="import-video-title">导入视频</h2><button class="text-button" type="button" :disabled="busy" @click="closeVideoImport">关闭</button></header>
+        <form @submit.prevent="importVideo">
+          <label>导入目标 UP 主<select v-model="importUid" required :disabled="busy || loading"><option disabled value="">请选择导入目标 UP 主</option><option v-for="creator in benchmarkCreators" :key="creator.uid" :value="creator.uid">{{ creator.name }}（{{ creator.uid }}）</option></select></label>
+          <label>BV 号<input v-model="videoBvid" placeholder="请输入 BV 号，如 BV1xx411c7mD" required :disabled="busy || loading" autocomplete="off"></label>
+          <p>导入目标独立于列表 UP 主筛选，导入后保留当前筛选、搜索和排序。</p>
+          <p v-if="!benchmarkCreators.length">暂无可选 UP 主，请先在对标账号页导入 UP 主。</p>
+          <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+          <p v-if="busy" role="status">正在导入，请稍候…</p>
+          <footer class="dialog-actions"><button class="secondary-button" type="button" :disabled="busy" @click="closeVideoImport">取消</button><button class="primary-button" type="submit" :disabled="busy || loading || !benchmarkCreators.length">确认导入</button></footer>
+        </form>
+      </section>
+    </div>
     <div v-if="syncUid !== null" class="modal-backdrop">
       <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="sync-title">
         <header class="dialog-heading"><div><h2 id="sync-title">视频同步配置</h2><p>{{ creatorNames.get(syncUid) }}</p></div><button class="text-button" type="button" @click="syncUid = null">关闭</button></header>
@@ -247,27 +338,47 @@ onBeforeUnmount(() => {
         </form>
       </section>
     </div>
-    <div v-if="selectedVideo" class="modal-backdrop"><section class="dialog video-dialog" role="dialog" aria-modal="true" aria-labelledby="benchmark-video-title"><header class="dialog-heading"><div><h2 id="benchmark-video-title">{{ selectedVideo.title }}</h2><p>{{ selectedVideo.bvid }} · {{ selectedVideo.category }}</p></div><button class="text-button" type="button" @click="selectedVideo = null">关闭</button></header>
+    <div v-if="selectedVideo" class="modal-backdrop"><section class="dialog video-dialog" role="dialog" aria-modal="true" aria-labelledby="benchmark-video-title"><header class="dialog-heading"><div><h2 id="benchmark-video-title">{{ selectedVideo.title }}</h2><p>{{ selectedVideo.bvid }} · B站分区 {{ selectedVideo.category }}</p></div><button class="text-button" type="button" @click="selectedVideo = null">关闭</button></header>
       <div class="profile-cover"><img v-if="selectedVideo.cover_url && !failedImages[selectedVideo.cover_url]" :src="selectedVideo.cover_url" :alt="selectedVideo.title" referrerpolicy="no-referrer" @error="failedImages[selectedVideo.cover_url] = true"><span v-else>暂无封面</span></div>
       <p>时长 {{ formatDuration(selectedVideo.duration) }} · {{ new Date(selectedVideo.publishedAt).toLocaleString('zh-CN') }}</p>
+      <p>自定义分类 <span v-for="id in selectedVideo.categoryIds" :key="id" class="category-chip">{{ benchmarkVideoCategories.find(category => category.id === id)?.name }}</span><span v-if="!selectedVideo.categoryIds.length">—</span></p>
       <p class="owner-line"><img v-if="selectedVideo.owner_avatar_url && !failedImages[selectedVideo.owner_avatar_url]" :src="selectedVideo.owner_avatar_url" alt="作者头像" referrerpolicy="no-referrer" @error="failedImages[selectedVideo.owner_avatar_url] = true"><span v-else class="avatar">{{ Array.from(selectedVideo.owner_name || creatorNames.get(selectedVideo.uid) || '?')[0] }}</span>作者 {{ selectedVideo.owner_name || creatorNames.get(selectedVideo.uid) }}（{{ selectedVideo.owner_uid || selectedVideo.uid }}）</p>
       <h3>视频简介</h3><p class="video-description">{{ selectedVideo.description || '暂无简介' }}</p>
       <h3>全部统计</h3><dl class="stats-grid"><template v-for="(value, key) in videoStatistics(selectedVideo)" :key="key"><dt>{{ statLabels[key] || key }} <small>{{ key }}</small></dt><dd>{{ displayStat(value) }}</dd></template></dl>
       <details><summary>原始统计与作者快照</summary><pre>{{ JSON.stringify({ stat: selectedVideo.stat, owner: selectedVideo.owner }, null, 2) }}</pre></details>
     </section></div>
-    <div v-if="editingCreator !== null" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="creator-edit-title"><header class="dialog-heading"><h2 id="creator-edit-title">编辑对标 UP 主</h2><button class="text-button" type="button" @click="closeDialogs">关闭</button></header><form @submit.prevent="saveCreator"><label>显示名称<input v-model="creatorDraft.name"></label><fieldset><legend>分类，可多选</legend><label v-for="category in benchmarkCategories" :key="category.id" class="check-option"><input v-model="creatorDraft.categoryIds" type="checkbox" :value="category.id">{{ category.name }}</label></fieldset><p v-if="error" class="form-error" role="alert">{{ error }}</p><footer class="dialog-actions"><button class="secondary-button" type="button" @click="closeDialogs">取消</button><button class="primary-button" type="submit">保存</button></footer></form></section></div>
-    <div v-if="editingCategory !== null" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="category-edit-title"><header class="dialog-heading"><h2 id="category-edit-title">重命名分类</h2><button class="text-button" type="button" @click="closeDialogs">关闭</button></header><form @submit.prevent="saveCategory"><label>分类名称<input v-model="categoryDraft"></label><p v-if="error" class="form-error" role="alert">{{ error }}</p><footer class="dialog-actions"><button class="secondary-button" type="button" @click="closeDialogs">取消</button><button class="primary-button" type="submit">保存</button></footer></form></section></div>
-    <div v-if="deletingCreator !== null" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true"><h2>删除对标 UP 主</h2><p>确认删除 {{ creatorNames.get(deletingCreator) }} 及其关联视频？</p><footer class="dialog-actions"><button class="secondary-button" type="button" @click="closeDialogs">取消</button><button class="primary-button" type="button" @click="mutate(() => deleteBenchmarkCreator(deletingCreator!), 'UP 主及关联视频已删除。')">确认删除</button></footer></section></div>
-    <div v-if="deletingCategory !== null" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true"><h2>删除分类</h2><p>删除分类只会解除账号关联，不会删除对标 UP 主和视频。</p><footer class="dialog-actions"><button class="secondary-button" type="button" @click="closeDialogs">取消</button><button class="primary-button" type="button" @click="mutate(() => deleteBenchmarkCategory(deletingCategory!), '分类及其关联已删除。')">确认删除</button></footer></section></div>
+    <div v-if="editingCreator !== null" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="creator-edit-title"><header class="dialog-heading"><h2 id="creator-edit-title">编辑对标 UP 主</h2><button class="text-button" type="button" @click="closeDialogs">关闭</button></header><form @submit.prevent="saveCreator"><label>显示名称<input v-model="creatorDraft.name"></label><fieldset class="category-options" aria-label="账号分类，可多选"><legend>账号分类，可多选</legend><label v-for="category in benchmarkCategories" :key="category.id" class="check-option"><input v-model="creatorDraft.categoryIds" type="checkbox" :value="category.id">{{ category.name }}</label><p v-if="!benchmarkCategories.length">暂无账号分类，请先在分类管理页创建。</p></fieldset><p v-if="error" class="form-error" role="alert">{{ error }}</p><footer class="dialog-actions"><button class="secondary-button" type="button" @click="closeDialogs">取消</button><button class="primary-button" type="submit">保存</button></footer></form></section></div>
+    <div v-if="deletingCreator !== null" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true"><h2>删除对标 UP 主</h2><p>确认删除 {{ creatorNames.get(deletingCreator) }} 及其 {{ accountStats.get(deletingCreator)?.video_count ?? '数量待刷新确认的' }} 条关联视频？此操作无法撤销。</p><p v-if="error" class="form-error">{{ error }}</p><footer class="dialog-actions"><button class="secondary-button" type="button" @click="closeDialogs">取消</button><button class="primary-button" type="button" @click="confirmDeleteCreator">确认删除</button></footer></section></div>
+    <div v-if="editingVideo" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="video-edit-title"><header class="dialog-heading"><h2 id="video-edit-title">编辑视频</h2><button type="button" class="text-button" @click="closeDialogs">关闭</button></header><form @submit.prevent="saveVideo"><p>{{ editingVideo.bvid }} · {{ creatorNames.get(editingVideo.uid) }}</p><label>视频标题<input v-model="videoDraft.title" maxlength="500" required></label><label>B站分区<input v-model="videoDraft.category" maxlength="120" required></label><fieldset class="category-options" aria-label="视频分类，可多选"><legend>视频分类，可多选</legend><label v-for="category in benchmarkVideoCategories" :key="category.id" class="check-option"><input v-model="videoDraft.categoryIds" type="checkbox" :value="category.id">{{ category.name }}</label><p v-if="!benchmarkVideoCategories.length">暂无视频分类，请先在分类管理页创建。</p></fieldset><p>保存标题、B站分区与自定义分类，封面、作者快照、简介与统计数据保持不变。</p><p v-if="error" class="form-error" role="alert">{{ error }}</p><footer class="dialog-actions"><button type="button" class="secondary-button" @click="closeDialogs">取消</button><button type="submit" class="primary-button">保存</button></footer></form></section></div>
+    <div v-if="deletingVideo" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="video-delete-title"><h2 id="video-delete-title">删除对标视频</h2><p>确认删除“{{ deletingVideo.title }}”（{{ deletingVideo.bvid }}）？此操作无法撤销。</p><p v-if="error" class="form-error" role="alert">{{ error }}</p><footer class="dialog-actions"><button type="button" class="secondary-button" @click="closeDialogs">取消</button><button type="button" class="primary-button" @click="mutate(() => deleteBenchmarkVideo(deletingVideo!), '已删除 1 条对标视频。')">确认删除</button></footer></section></div>
     </fieldset>
     <div id="benchmark-video-menu" ref="videoMenu" popover="manual" class="video-menu" @click="closeVideoMenu">
-      <button v-if="menuVideo" class="text-button" type="button" :disabled="busy || loading" @click="selectedVideo = menuVideo">视频详情</button>
+      <template v-if="menuVideo">
+        <button class="text-button" type="button" :disabled="busy || loading" @click="selectedVideo = menuVideo">视频详情</button>
+        <button class="text-button" type="button" :disabled="busy || loading" @click="openVideoEdit(menuVideo)">编辑视频与分类</button>
+        <button class="text-button" type="button" :disabled="busy || loading" @click="error = ''; deletingVideo = menuVideo">删除视频</button>
+        <a :href="`https://www.bilibili.com/video/${menuVideo.bvid}`" target="_blank" rel="noopener noreferrer">在 B 站打开</a>
+      </template>
     </div>
   </div>
 </template>
 
 <style scoped>
 .benchmark-page { max-width: 1560px; margin: 0 auto; }
+.video-list-heading { flex-wrap: wrap; }
+.video-list-heading .snapshot-note { margin-top: 6px; }
+.video-list-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.filters.video-filters { margin: 0; padding-bottom: 18px; border-bottom: 1px solid #f0f1f5; }
+.filters.video-sort { margin: 18px 0; }
+.video-sort select { width: 180px; }
+.import-video-dialog select { box-sizing: border-box; min-height: 37px; padding: 0 10px; border: 1px solid #e9ebf0; border-radius: 6px; color: #555b69; background: white; font: inherit; }
+.dialog.import-video-dialog form input, .dialog.import-video-dialog select { width: 100%; min-width: 0; }
+.pagination { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 18px; color: #888f9e; font-size: 12px; }
+.snapshot-note { margin-top: 12px; color: #888f9e; font-size: 12px; line-height: 1.7; }
+.video-menu a { padding: 6px 9px; border-radius: 5px; background: #fff0f5; color: #d65e84; text-decoration: none; font-size: 12px; }
+.sync-progress > button { margin-left: 12px; }
+.dialog form > label { margin-top: 14px; }
+button:disabled { opacity: .5; cursor: not-allowed; }
 .sync-progress { overflow-wrap: anywhere; }
 .sync-progress ol { margin: 10px 0; padding-left: 20px; line-height: 1.8; }
 .sync-progress p { margin-top: 6px; }
@@ -321,7 +432,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .primary-button, .secondary-button { min-height: 36px; border: 0; border-radius: 6px; padding: 0 13px; cursor: pointer; font: inherit; font-size: 11px; }
 .primary-button { color: white; background: #e77d9d; }.secondary-button { color: #717989; background: #f4f5f8; }
 .category-list { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 18px 0; color: #888f9e; font-size: 11px; }
-.category-chip { padding: 6px 8px; border-radius: 5px; color: #777f8e; background: #f5f6f9; }
+.category-chip { display: inline-block; margin: 0 5px 4px 0; padding: 6px 8px; border-radius: 5px; color: #777f8e; background: #f5f6f9; }
 .category-chip button { margin-left: 8px; border: 0; padding: 0; color: #ce6686; background: transparent; cursor: pointer; font: inherit; }
 .video-info strong { color: #4d5260; font-weight: 550; }.video-info span { display: block; margin-top: 6px; color: #a6acb8; font-size: 10px; }
 .empty-state { padding: 42px 12px; color: #9296a2; text-align: center; }
@@ -330,6 +441,9 @@ tbody tr:last-child td { border-bottom: 0; }
 .dialog { box-sizing: border-box; width: min(100%, 430px); max-height: calc(100dvh - 32px); overflow: auto; padding: 22px; border: 1px solid #f0edf1; border-radius: 12px; background: white; box-shadow: 0 20px 60px #17151e24; }
 .dialog-heading, .dialog-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .dialog-actions { justify-content: flex-end; margin: 20px 0 0; }.dialog fieldset { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0 0; padding: 12px; border: 1px solid #eceef3; border-radius: 7px; }.dialog legend { color: #888f9e; font-size: 11px; }.dialog .check-option { flex-direction: row; align-items: center; }.dialog p { margin-top: 14px; color: #717989; font-size: 12px; line-height: 1.6; }.form-error { color: #d45f76 !important; }
+.dialog .category-options { display: block; min-width: 0; max-height: 180px; overflow-y: auto; padding: 8px; }
+.dialog .category-options .check-option { align-items: flex-start; gap: 8px; padding: 8px; line-height: 1.6; overflow-wrap: anywhere; cursor: pointer; }
+.dialog .category-options input { flex: none; width: 14px; height: 14px; margin: 2px 0 0; accent-color: #e77d9d; }
 @media (max-width: 900px) { .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .panel { padding: 18px 14px; }.metrics { gap: 12px; }.metric strong { font-size: 23px; }.page-heading { align-items: flex-start; flex-direction: column; }.filters { flex-direction: column; align-items: stretch; }.filters select, .filters input, .toolbar input { width: 100%; }.toolbar { align-items: stretch; flex-direction: column; }.toolbar span { padding: 0; } }
 </style>
