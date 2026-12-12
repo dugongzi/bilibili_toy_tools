@@ -118,7 +118,7 @@ async function saveUser() {
       </div>
     </div>
 
-    <div v-if="dialogOpen" class="overlay" @click.self="dialogOpen = false">
+    <div v-if="dialogOpen" class="overlay">
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <div class="dialog-heading">
           <h2 id="dialog-title">{{ editingId ? '编辑用户' : '新增用户' }}</h2>

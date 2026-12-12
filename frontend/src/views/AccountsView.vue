@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, importWorkCreator, renameWorkCreator, deleteWorkCreator, syncWorkLatestVideos } from '../utils/demo'
 import { parseCreatorUid } from '../utils/benchmark'
@@ -53,12 +53,7 @@ function closeDialogs() {
   error.value = ''
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && !busy.value) closeDialogs()
-}
-
-onMounted(() => { window.addEventListener('keydown', onKeydown); void refreshWorkData() })
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+onMounted(() => { void refreshWorkData() })
 
 function openEdit(uid: string, name: string) {
   editingUid.value = uid
@@ -130,7 +125,7 @@ async function syncCreator(uid: string, name: string) {
       </article>
       <div v-if="!loading && !loadError && creators.length === 0" class="empty-state"><span class="empty-icon">♙</span><h2>还没有导入 UP 主</h2><p>导入一个账号后，即可在这里查看同步信息。</p><button class="text-button" type="button" @click="openImport">导入 UP 主</button></div>
     </section>
-    <div v-if="showImport" class="modal-backdrop" @click.self="showImport = false">
+    <div v-if="showImport" class="modal-backdrop">
       <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <header class="dialog-heading"><div><h2 id="dialog-title">导入 UP 主</h2><p>粘贴 UP 主链接，导入账号数据。</p></div><button class="close-button" type="button" aria-label="关闭" @click="showImport = false">×</button></header>
         <form @submit.prevent="importCreator">
@@ -142,7 +137,7 @@ async function syncCreator(uid: string, name: string) {
         </form>
       </section>
     </div>
-    <div v-if="editingUid !== null" class="modal-backdrop" @click.self="closeDialogs">
+    <div v-if="editingUid !== null" class="modal-backdrop">
       <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="edit-title">
         <button v-if="error" type="button" @click="closeDialogs(); refreshWorkData()">刷新数据并重新编辑</button>
         <header class="dialog-heading"><h2 id="edit-title">编辑显示名称</h2><button class="close-button" type="button" aria-label="关闭" @click="closeDialogs">×</button></header>
@@ -154,7 +149,7 @@ async function syncCreator(uid: string, name: string) {
         </form>
       </section>
     </div>
-    <div v-if="selectedCreator" class="modal-backdrop" @click.self="closeDialogs">
+    <div v-if="selectedCreator" class="modal-backdrop">
       <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-description">
         <header class="dialog-heading"><h2 id="delete-title">删除 UP 主</h2><button class="close-button" type="button" aria-label="关闭" @click="closeDialogs">×</button></header>
         <p id="delete-description" class="delete-description">确认删除 {{ selectedCreator.name }}？其关联的 {{ videoCounts.get(selectedCreator.uid) ?? 0 }} 条视频也将被删除。</p>

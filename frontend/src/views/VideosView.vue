@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, previewWorkVideo, importWorkVideo, syncWorkLatestVideos, updateWorkVideo, replaceWorkTasks, deleteWorkVideo } from '../utils/demo'
 import type { DemoVideo, ParsedDemoVideo, VideoTask } from '../utils/demo'
@@ -253,7 +253,7 @@ const creatorNames = computed(() => new Map(creators.value.map((creator) => [cre
     <Teleport to="body">
       <fieldset :disabled="busy || loading" style="border: 0; padding: 0; margin: 0">
       <p v-if="busy" role="status" style="position: fixed; z-index: 10001; top: 10px; left: 40%; background: white; padding: 12px">正在处理，请稍候…</p>
-      <div v-if="showAdd" class="modal-overlay" @click.self="showAdd = false">
+      <div v-if="showAdd" class="modal-overlay">
         <section class="task-modal" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
           <header class="modal-heading"><div><h2 id="add-modal-title">添加视频</h2><p>读取 B 站视频与 UP 主资料，确认导入后保存到服务器。</p></div><button class="close-button" type="button" aria-label="关闭添加视频" @click="showAdd = false">×</button></header>
           <form class="add-form" @submit.prevent="preview ? addVideo() : parseVideo()">
@@ -268,7 +268,7 @@ const creatorNames = computed(() => new Map(creators.value.map((creator) => [cre
           </form>
         </section>
       </div>
-      <div v-if="selectedVideo" class="modal-overlay" @click.self="selectedVideo = null">
+      <div v-if="selectedVideo" class="modal-overlay">
         <section class="task-modal" role="dialog" aria-modal="true" aria-labelledby="task-modal-title">
           <header class="modal-heading">
             <div><h2 id="task-modal-title">{{ selectedVideo.title }}</h2><p>{{ selectedVideo.bvid }}</p></div>
@@ -295,7 +295,7 @@ const creatorNames = computed(() => new Map(creators.value.map((creator) => [cre
           </article>
         </section>
       </div>
-      <div v-if="editingVideo" class="modal-overlay" @click.self="editingVideo = null">
+      <div v-if="editingVideo" class="modal-overlay">
         <section class="task-modal editor-modal" role="dialog" aria-modal="true" aria-labelledby="editor-modal-title">
           <header class="modal-heading">
             <div><h2 id="editor-modal-title">{{ editorMode === 'tasks' ? '配置任务' : '编辑视频' }}</h2><p>{{ editingVideo.title }} · {{ editingVideo.bvid }}</p></div>
@@ -338,7 +338,7 @@ const creatorNames = computed(() => new Map(creators.value.map((creator) => [cre
           </form>
         </section>
       </div>
-      <div v-if="deletingVideo" class="modal-overlay" @click.self="deletingVideo = null">
+      <div v-if="deletingVideo" class="modal-overlay">
         <section class="task-modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title" aria-describedby="delete-modal-description">
           <header class="modal-heading"><h2 id="delete-modal-title">删除视频</h2><button class="close-button" type="button" aria-label="关闭删除确认" @click="deletingVideo = null">×</button></header>
           <p id="delete-modal-description" class="delete-description">确认删除“{{ deletingVideo.title }}”（{{ deletingVideo.bvid }}）及其任务？此操作无法撤销。</p>
