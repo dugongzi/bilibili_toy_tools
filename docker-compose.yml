@@ -9,4 +9,29 @@ services:
       - .env
     ports:
       - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
     restart: unless-stopped
+
+  db:
+    image: postgres:17-alpine
+    container_name: btt-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-btt}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-btt_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-btt}
+      TZ: Asia/Shanghai
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-btt} -d ${POSTGRES_DB:-btt}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  pgdata:

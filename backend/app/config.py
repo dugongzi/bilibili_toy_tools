@@ -1,4 +1,5 @@
 from pathlib import Path
+from urllib.parse import quote_plus
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -23,6 +24,23 @@ class Settings(BaseSettings):
     debug: bool = False
 
     bili_cookie: str = ""
+
+    # PostgreSQL
+    postgres_user: str = "btt"
+    postgres_password: str = "btt_pass"
+    postgres_db: str = "btt"
+    db_host: str = "db"
+    db_port: int = 5432
+    db_echo: bool = False
+
+    @property
+    def database_url(self) -> str:
+        """SQLAlchemy 异步连接串（psycopg3 驱动）。"""
+        return (
+            f"postgresql+psycopg://{quote_plus(self.postgres_user)}"
+            f":{quote_plus(self.postgres_password)}"
+            f"@{self.db_host}:{self.db_port}/{self.postgres_db}"
+        )
 
 
 settings = Settings()
