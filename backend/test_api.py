@@ -1,0 +1,744 @@
+import asyncio
+import os
+from datetime import timedelta
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from uuid import UUID, uuid4
+from unittest.mock import AsyncMock, patch
+
+from fastapi import HTTPException
+from pydantic import ValidationError
+from app.services import bili_service
+
+import httpx
+import psycopg
+from psycopg import sql
+from sqlalchemy import event, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.auth import COOKIE, bootstrap_admin, check_password, hash_password, token_hash
+from app.config import Settings, settings
+from app.db import get_session
+from app.main import app
+from app.api import routes
+from app.models import BenchmarkCreator, BenchmarkVideo, Session, User, WorkCreator, WorkVideo, utcnow
+from app.schemas import UserInput, UserUpdate
+
+
+if sys.platform == 'win32':
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+
+class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.database = f'btt_test_{uuid4().hex}'
+        cls.host = os.environ.get('TEST_DB_HOST', '127.0.0.1')
+        cls.connection_args = dict(host=cls.host, port=settings.db_port, user=settings.postgres_user,
+                                   password=settings.postgres_password, dbname=settings.postgres_db)
+        with psycopg.connect(**cls.connection_args, autocommit=True) as connection:
+            connection.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(cls.database)))
+        try:
+            environment = {**os.environ, 'DB_HOST': cls.host, 'POSTGRES_DB': cls.database}
+            result = subprocess.run([sys.executable, '-m', 'alembic', 'upgrade', 'head'],
+                                    cwd=Path(__file__).parent, env=environment, capture_output=True, text=True)
+            if result.returncode:
+                raise RuntimeError(f'Alembic migration failed: {result.stdout}\n{result.stderr}')
+            for command in (['check'], ['downgrade', 'base'], ['upgrade', 'head']):
+                result = subprocess.run([sys.executable, '-m', 'alembic', *command],
+                                        cwd=Path(__file__).parent, env=environment, capture_output=True, text=True)
+                if result.returncode:
+                    raise RuntimeError(f'Alembic {command} failed: {result.stdout}\n{result.stderr}')
+            print('PostgreSQL temporary database: Alembic upgrade/check/downgrade/upgrade succeeded')
+        except Exception:
+            cls.tearDownClass()
+            raise
+
+    @classmethod
+    def tearDownClass(cls):
+        with psycopg.connect(**cls.connection_args, autocommit=True) as connection:
+            connection.execute(sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(cls.database)))
+
+    async def test_migration_backfills_existing_data(self):
+        cls = type(self)
+        database = f'btt_backfill_{uuid4().hex}'
+        with psycopg.connect(**cls.connection_args, autocommit=True) as connection:
+            connection.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(database)))
+        environment = {**os.environ, 'DB_HOST': cls.host, 'POSTGRES_DB': database,
+                       'ADMIN_EMAIL': ' Historical.Admin@Example.COM '}
+        try:
+            result = subprocess.run([sys.executable, '-m', 'alembic', 'upgrade', '0001_core'], cwd=Path(__file__).parent,
+                                    env=environment, capture_output=True, text=True)
+            if result.returncode:
+                raise RuntimeError(f'Alembic historical baseline failed: {result.stdout}\\n{result.stderr}')
+            user_id, admin_id, creator_id, video_id = uuid4(), uuid4(), uuid4(), uuid4()
+            now = utcnow()
+            with psycopg.connect(**{**cls.connection_args, 'dbname': database}) as connection:
+                connection.execute('INSERT INTO users(id,name,email,password_hash,enabled,created_at,updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s)',
+                                   (user_id, 'Historical user', 'historical@example.com', 'hash', True, now, now))
+                connection.execute('INSERT INTO users(id,name,email,password_hash,enabled,created_at,updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s)',
+                                   (admin_id, 'Historical admin', 'historical.admin@example.com', 'hash', True, now, now))
+                connection.execute('INSERT INTO work_creators(id,created_at,updated_at,version,user_id,uid,name,followers) VALUES (%s,%s,%s,1,%s,%s,%s,0)',
+                                   (creator_id, now, now, user_id, '100', 'Historical creator'))
+                connection.execute('INSERT INTO work_videos(id,created_at,updated_at,version,user_id,creator_id,bvid,title,category,views,published_at) VALUES (%s,%s,%s,1,%s,%s,%s,%s,%s,0,%s)',
+                                   (video_id, now, now, user_id, creator_id, 'BV1234567890', 'Historical video', 'Other', now))
+            result = subprocess.run([sys.executable, '-m', 'alembic', 'upgrade', 'head'], cwd=Path(__file__).parent,
+                                    env=environment, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            with psycopg.connect(**{**cls.connection_args, 'dbname': database}) as connection:
+                self.assertIs(connection.execute('SELECT is_admin FROM users WHERE id=%s', (admin_id,)).fetchone()[0], True)
+                self.assertIs(connection.execute('SELECT is_admin FROM users WHERE id=%s', (user_id,)).fetchone()[0], False)
+                self.assertEqual(connection.execute('SELECT email FROM users WHERE id=%s', (user_id,)).fetchone()[0], 'historical@example.com')
+                self.assertEqual(connection.execute('SELECT count(*) FROM work_videos WHERE id=%s', (video_id,)).fetchone()[0], 1)
+                constraints = connection.execute('SELECT conname FROM pg_constraint WHERE conname IN (%s,%s)',
+                                                 ('uq_work_creators_id_user_id', 'fk_work_videos_creator_owner')).fetchall()
+                self.assertEqual({row[0] for row in constraints}, {'uq_work_creators_id_user_id', 'fk_work_videos_creator_owner'})
+                with self.assertRaises(psycopg.errors.ForeignKeyViolation):
+                    connection.execute('INSERT INTO work_videos(id,created_at,updated_at,version,user_id,creator_id,bvid,title,category,views,published_at) VALUES (%s,%s,%s,1,%s,%s,%s,%s,%s,0,%s)',
+                                       (uuid4(), now, now, uuid4(), creator_id, 'BV1234567891', 'Invalid ownership', 'Other', now))
+                connection.rollback()
+                self.assertEqual(connection.execute('SELECT count(*) FROM work_videos WHERE bvid=%s', ('BV1234567890',)).fetchone()[0], 1)
+        finally:
+            with psycopg.connect(**cls.connection_args, autocommit=True) as connection:
+                connection.execute(sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(database)))
+
+    async def asyncSetUp(self):
+        url = make_url(settings.database_url).set(host=self.host, database=self.database)
+        self.engine = create_async_engine(url)
+        self.factory = async_sessionmaker(self.engine, expire_on_commit=False)
+
+        async def database_session():
+            async with self.factory() as session:
+                yield session
+
+        app.dependency_overrides[get_session] = database_session
+        self.password = ' test-password-with-spaces '
+        self.email = f'{uuid4().hex}@example.com'
+        self.admin_email = f'{uuid4().hex}@example.com'
+        async with self.factory() as session:
+            self.user = User(name='First user', email=self.email, password_hash=hash_password(self.password))
+            self.admin = User(name='Admin user', email=self.admin_email, password_hash=hash_password(self.password), is_admin=True)
+            session.add_all([self.user, self.admin])
+            await session.commit()
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                                       base_url='http://testserver', headers={'X-Requested-With': 'BilibiliToyTools'})
+        response = await self.client.post('/api/auth/login', json={'email': self.email, 'password': self.password})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.admin_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=True),
+                                              base_url='http://testserver', headers={'X-Requested-With': 'BilibiliToyTools'})
+        response = await self.admin_client.post('/api/auth/login', json={'email': self.admin_email, 'password': self.password})
+        self.assertEqual(response.status_code, 200, response.text)
+
+    async def asyncTearDown(self):
+        await self.admin_client.aclose()
+        await self.client.aclose()
+        app.dependency_overrides.clear()
+        await self.engine.dispose()
+
+    async def create_creator(self, space='benchmark', **values):
+        payload = {'uid': str(uuid4().int)[:20], 'name': 'Creator', **values}
+        response = await self.client.post(f'/api/{space}/creators', json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    async def create_video(self, creator, space='benchmark'):
+        response = await self.client.post(f'/api/{space}/videos', json={
+            'creator_id': creator['id'], 'bvid': 'BV' + uuid4().hex[:10], 'title': 'Video',
+            'published_at': '2026-12-12T00:00:00Z',
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    async def switch_user(self):
+        email = f'{uuid4().hex}@example.com'
+        async with self.factory() as session:
+            user = User(name='Second user', email=email, password_hash=hash_password(self.password))
+            session.add(user)
+            await session.commit()
+            identity = str(user.id)
+        response = await self.client.post('/api/auth/login', json={'email': email, 'password': self.password})
+        self.assertEqual(response.status_code, 200, response.text)
+        return identity
+
+    async def test_work_task_collection_is_atomic_and_versioned(self):
+        creator = await self.create_creator('work')
+        video = await self.create_video(creator, 'work')
+        path = f'/api/work/videos/{video["id"]}/tasks'
+        payload = {'version': video['version'], 'tasks': [{'kind': 'qwen_office', 'title': 'First'}]}
+        response = await self.client.put(path, json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = response.json()
+        self.assertEqual(len(saved['tasks']), 1)
+        response = await self.client.put(path, json=payload)
+        self.assertEqual(response.status_code, 409, response.text)
+        response = await self.client.get(path)
+        self.assertEqual(response.json()['items'][0]['title'], 'First')
+
+    async def test_work_video_auto_import(self):
+        uid = str(uuid4().int)[:20]
+        bvid = 'BV' + uuid4().hex[:10]
+        async def upstream(path, params):
+            if path.endswith('/card'):
+                return {'card': {'mid': uid, 'name': 'Imported author', 'fans': 123}}
+            return {'bvid': bvid, 'owner': {'mid': uid}, 'title': 'Imported video',
+                    'tname': 'Tech', 'stat': {'view': 5, 'like': 2}, 'pubdate': 1797033600}
+        before_creators = (await self.client.get('/api/work/creators')).json()['total']
+        before_videos = (await self.client.get('/api/work/videos')).json()['total']
+        with patch.object(bili_service, 'fetch_data', side_effect=upstream):
+            preview = await self.client.post('/api/work/videos/preview', json={'input': bvid})
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertEqual(preview.json()['video']['bvid'], bvid)
+            self.assertEqual(preview.json()['creator']['uid'], uid)
+            self.assertNotIn('creator_id', preview.json()['video'])
+            self.assertEqual((await self.client.get('/api/work/creators')).json()['total'], before_creators)
+            self.assertEqual((await self.client.get('/api/work/videos')).json()['total'], before_videos)
+            response = await self.client.post('/api/work/videos/import-link', json={'input': bvid})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['bvid'], bvid)
+        creators = (await self.client.get('/api/work/creators')).json()['items']
+        self.assertTrue(any(row['uid'] == uid for row in creators))
+
+    async def test_sync_network_transaction_and_lock_order(self):
+        for space in ('work', 'benchmark'):
+            with self.subTest(space=space):
+                creator = await self.create_creator(space)
+                bvid = 'BV' + uuid4().hex[:10]
+                events = []
+                request_db = None
+                lookup = routes.lookup
+                version_check = routes.version_check
+
+                async def tracked_lookup(db, model, identity, actor, lock=False):
+                    nonlocal request_db
+                    request_db = db
+                    return await lookup(db, model, identity, actor, lock)
+
+                def checked_version(row, version):
+                    version_check(row, version)
+                    events.append('version_checked')
+
+                def executed_sql(connection, cursor, statement, parameters, context, executemany):
+                    sql_text = statement.upper()
+                    if 'FOR UPDATE' in sql_text or 'PG_ADVISORY_XACT_LOCK' in sql_text:
+                        self.assertEqual(events[:4], ['version_checked', 'profile', 'videos', 'video_detail'])
+                        events.append('lock')
+                    if sql_text.startswith(('INSERT ', 'UPDATE ', 'DELETE ')):
+                        self.assertIn('lock', events)
+                        self.assertEqual(events[events.index('lock') + 1], 'version_checked')
+                        events.append('write')
+
+                async def upstream(path, params):
+                    self.assertIsNotNone(request_db)
+                    self.assertFalse(request_db.in_transaction(), path)
+                    self.assertNotIn('lock', events)
+                    if path.endswith('/card'):
+                        events.append('profile')
+                        return {'card': {'mid': creator['uid'], 'name': 'Synced profile', 'fans': 321}}
+                    if path.endswith('/search'):
+                        events.append('videos')
+                        return {'list': {'vlist': [{'bvid': bvid}]}}
+                    events.append('video_detail')
+                    return {'owner': {'mid': creator['uid']}, 'bvid': bvid, 'title': 'Synced video',
+                            'tname': 'Tech', 'stat': {'view': 456, 'like': 78}, 'pubdate': 1700000000}
+
+                event.listen(self.engine.sync_engine, 'before_cursor_execute', executed_sql)
+                try:
+                    with patch.object(routes, 'lookup', side_effect=tracked_lookup), \
+                            patch.object(routes, 'version_check', side_effect=checked_version), \
+                            patch.object(bili_service, 'fetch_data', side_effect=upstream):
+                        response = await self.client.post(f"/api/{space}/creators/{creator['id']}/sync",
+                                                          params={'version': creator['version']})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertIn('write', events)
+                    self.assertEqual(response.json()['version'], creator['version'] + 1)
+                    self.assertEqual(response.json()['name'], 'Synced profile')
+                finally:
+                    event.remove(self.engine.sync_engine, 'before_cursor_execute', executed_sql)
+                saved = (await self.client.get(f'/api/{space}/videos', params={'creator_id': creator['id']})).json()
+                self.assertEqual([video['bvid'] for video in saved['items']], [bvid])
+
+    async def test_sync_rechecks_authentication_after_upstream_wait(self):
+        for space in ('work', 'benchmark'):
+            for invalidation in ('disabled', 'revoked', 'expired', 'deleted'):
+                with self.subTest(space=space, invalidation=invalidation):
+                    async with self.factory.begin() as session:
+                        user = await session.get(User, self.user.id)
+                        user.enabled = True
+                    login = await self.client.post('/api/auth/login', json={'email': self.email, 'password': self.password})
+                    self.assertEqual(login.status_code, 200, login.text)
+                    creator = await self.create_creator(space)
+                    bvid = 'BV' + uuid4().hex[:10]
+                    token = self.client.cookies.get(COOKIE)
+
+                    async def upstream(path, params):
+                        if path.endswith('/card'):
+                            return {'card': {'mid': creator['uid'], 'name': 'Rejected profile', 'fans': 999}}
+                        if path.endswith('/search'):
+                            async with self.factory.begin() as session:
+                                user = await session.get(User, self.user.id)
+                                stored = await session.scalar(select(Session).where(Session.token_hash == token_hash(token)))
+                                if invalidation == 'disabled':
+                                    user.enabled = False
+                                elif invalidation == 'revoked':
+                                    stored.revoked_at = utcnow()
+                                elif invalidation == 'expired':
+                                    stored.expires_at = utcnow() - timedelta(seconds=1)
+                                else:
+                                    await session.delete(stored)
+                            return {'list': {'vlist': [{'bvid': bvid}]}}
+                        return {'owner': {'mid': creator['uid']}, 'bvid': bvid, 'title': 'Rejected video',
+                                'tname': 'Tech', 'stat': {'view': 1, 'like': 1}, 'pubdate': 1700000000}
+
+                    with patch.object(bili_service, 'fetch_data', side_effect=upstream):
+                        response = await self.client.post(f"/api/{space}/creators/{creator['id']}/sync",
+                                                          params={'version': creator['version']})
+                    self.assertEqual(response.status_code, 401, response.text)
+                    async with self.factory.begin() as session:
+                        model = WorkCreator if space == 'work' else BenchmarkCreator
+                        video_model = WorkVideo if space == 'work' else BenchmarkVideo
+                        row = await session.get(model, UUID(creator['id']))
+                        self.assertEqual(row.name, creator['name'])
+                        self.assertEqual(row.followers, creator['followers'])
+                        self.assertEqual(row.version, creator['version'])
+                        self.assertIsNone(await session.scalar(select(video_model).where(video_model.bvid == bvid)))
+
+    async def test_sync_conflict_does_not_write(self):
+        for space in ('work', 'benchmark'):
+            with self.subTest(space=space):
+                creator = await self.create_creator(space)
+                original_version = creator['version']
+                bvid = 'BV' + uuid4().hex[:10]
+
+                async def change_version(path, params):
+                    if path.endswith('/card'):
+                        async with self.factory.begin() as session:
+                            model = WorkCreator if space == 'work' else BenchmarkCreator
+                            target = await session.get(model, UUID(creator['id']))
+                            target.version += 1
+                        return {'card': {'mid': creator['uid'], 'name': 'Changed upstream', 'fans': 999}}
+                    if path.endswith('/search'):
+                        return {'list': {'vlist': [{'bvid': bvid}]}}
+                    return {'owner': {'mid': creator['uid']}, 'bvid': bvid, 'title': 'Rejected video',
+                            'tname': 'Tech', 'stat': {'view': 1, 'like': 1}, 'pubdate': 1700000000}
+
+                with patch.object(bili_service, 'fetch_data', side_effect=change_version):
+                    response = await self.client.post(f"/api/{space}/creators/{creator['id']}/sync",
+                                                      params={'version': original_version})
+                self.assertEqual(response.status_code, 409, response.text)
+                after = (await self.client.get(f"/api/{space}/creators/{creator['id']}")).json()
+                self.assertEqual(after['name'], creator['name'])
+                self.assertEqual(after['followers'], creator['followers'])
+                self.assertEqual(after['version'], original_version + 1)
+                videos = (await self.client.get(f'/api/{space}/videos', params={'creator_id': creator['id']})).json()
+                self.assertEqual(videos['total'], 0)
+
+    async def test_bili_import_sync_shared_identity_and_failure_rollback(self):
+        uid = str(uuid4().int)[:20]
+        bvid = 'BV' + uuid4().hex[:10]
+
+        async def upstream(path, params):
+            if path.endswith('/card'):
+                return {'card': {'mid': uid, 'name': 'Real profile', 'fans': 123}}
+            if path.endswith('/search'):
+                return {'list': {'vlist': [{'bvid': bvid}]}}
+            return {'owner': {'mid': uid}, 'bvid': bvid, 'title': 'Real video', 'tname': '科技',
+                    'stat': {'view': 456, 'like': 78}, 'pubdate': 1700000000}
+
+        with patch.object(bili_service, 'fetch_data', side_effect=upstream):
+            response = await self.client.post('/api/benchmark/creators/import', json={'uid': '000' + uid})
+            self.assertEqual(response.status_code, 200, response.text)
+            creator = response.json()
+            self.assertEqual(creator['name'], 'Real profile')
+            self.assertEqual(creator['created_by'], str(self.user.id))
+            await self.switch_user()
+            duplicate = await self.client.post('/api/benchmark/creators/import', json={'uid': uid})
+            self.assertEqual(duplicate.json()['id'], creator['id'])
+            video = await self.client.post('/api/benchmark/videos/import', json={'creator_id': creator['id'], 'bvid': bvid})
+            self.assertEqual(video.status_code, 200, video.text)
+            self.assertEqual(video.json()['likes'], 78)
+            path = f"/api/benchmark/creators/{creator['id']}/sync"
+            for version in (1, 2):
+                response = await self.client.post(path, params={'version': version})
+                self.assertEqual(response.status_code, 200, response.text)
+            videos = await self.client.get('/api/benchmark/videos', params={'creator_id': creator['id']})
+            self.assertEqual(videos.json()['total'], 1)
+            self.assertEqual(response.json()['created_by'], creator['created_by'])
+        with patch.object(bili_service, 'read_latest_videos', new=AsyncMock(side_effect=HTTPException(504, 'B 站请求超时'))), \
+                patch.object(bili_service, 'fetch_data', side_effect=upstream):
+            failed = await self.client.post(path, params={'version': 3})
+            self.assertEqual(failed.status_code, 504, failed.text)
+            self.assertTrue(failed.json()['request_id'])
+            unchanged = await self.client.get(f"/api/benchmark/creators/{creator['id']}")
+            self.assertEqual(unchanged.json()['version'], 3)
+        with patch.object(bili_service, 'read_creator', new=AsyncMock(side_effect=HTTPException(502, 'B 站拒绝请求'))):
+            failed = await self.client.post('/api/benchmark/creators/import', json={'uid': str(uuid4().int)[:20]})
+            self.assertEqual(failed.status_code, 502)
+
+    async def test_admin_bootstrap_validation(self):
+        with self.assertRaises(ValidationError):
+            Settings(_env_file=None, admin_email='not-an-email', admin_password='secret')
+        configured = Settings(_env_file=None, admin_email=' Admin@Example.COM ', admin_password='secret')
+        self.assertEqual(configured.admin_email, 'admin@example.com')
+        with patch('app.auth.settings.admin_email', ''), patch('app.auth.settings.admin_password', 'secret'):
+            with self.assertRaisesRegex(RuntimeError, 'ADMIN_EMAIL'):
+                await bootstrap_admin()
+        with patch('app.auth.settings.admin_email', self.admin_email), patch('app.auth.settings.admin_password', ''):
+            with self.assertRaisesRegex(RuntimeError, 'ADMIN_PASSWORD'):
+                await bootstrap_admin()
+        with patch('app.auth.settings.admin_email', self.admin_email), patch('app.auth.settings.admin_password', 'secret'), \
+                patch('app.db.SessionLocal', self.factory):
+            await bootstrap_admin()
+            await bootstrap_admin()
+            async with self.factory() as session:
+                rows = (await session.scalars(select(User).where(User.email == self.admin_email))).all()
+            self.assertEqual(len(rows), 1)
+            self.assertTrue(rows[0].is_admin)
+
+    async def test_admin_role_source(self):
+        response = await self.client.get('/api/auth/me')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()['is_admin'])
+        response = await self.admin_client.get('/api/auth/me')
+        self.assertTrue(response.json()['is_admin'])
+
+    async def test_user_admin_authorization(self):
+        self.assertEqual((await self.client.get('/api/users')).status_code, 403)
+        self.assertEqual((await self.client.post('/api/users', json={
+            'name': 'Impersonated', 'email': 'impersonated@example.com', 'password': self.password,
+            'is_admin': True,
+        })).status_code, 403)
+        self.assertEqual((await self.client.put(f'/api/users/{self.user.id}', json={
+            'name': 'Changed', 'email': self.email, 'enabled': True,
+            'updated_at': self.user.updated_at.isoformat(),
+        })).status_code, 403)
+        users = await self.admin_client.get('/api/users')
+        self.assertEqual(users.status_code, 200, users.text)
+        managed_email = f'{uuid4().hex}@example.com'
+        response = await self.admin_client.post('/api/users', json={
+            'name': 'Managed user', 'email': managed_email, 'password': self.password,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()['is_admin'])
+        self.assertTrue(check_password(self.password, response.json().get('password_hash', '')) is False)
+        created = await self.admin_client.put(f"/api/users/{response.json()['id']}", json={
+            'name': 'Managed user', 'email': managed_email, 'enabled': True,
+            'password': self.password, 'updated_at': response.json()['updated_at'],
+        })
+        self.assertEqual(created.status_code, 200, created.text)
+        async with self.factory() as session:
+            managed = await session.scalar(select(User).where(User.email == managed_email))
+            self.assertTrue(check_password(self.password, managed.password_hash))
+
+    async def test_password_whitespace_is_preserved(self):
+        self.assertEqual(UserInput(name=' Name ', email='A@EXAMPLE.COM', password=' pass ').password, ' pass ')
+        self.assertEqual(UserUpdate(name='Name', email='a@example.com', enabled=True, password=' pass ',
+                                    updated_at=utcnow()).password, ' pass ')
+        email = f'{uuid4().hex}@example.com'
+        created = await self.admin_client.post('/api/users', json={
+            'name': 'Spaced password', 'email': email, 'password': ' spaced ',
+        })
+        self.assertEqual(created.status_code, 200, created.text)
+        async with self.factory() as session:
+            row = await session.scalar(select(User).where(User.email == email))
+            self.assertTrue(check_password(' spaced ', row.password_hash))
+            self.assertFalse(check_password('spaced', row.password_hash))
+
+    async def test_user_admin_field_is_forbidden(self):
+        self.assertEqual((await self.client.put(f'/api/users/{self.user.id}', json={
+            'name': 'Tampered', 'email': self.email, 'enabled': True, 'is_admin': True,
+            'updated_at': self.user.updated_at.isoformat(),
+        })).status_code, 403)
+        self.assertEqual((await self.admin_client.put(f'/api/users/{self.user.id}', json={
+            'name': 'Tampered', 'email': self.email, 'enabled': True, 'is_admin': True,
+            'updated_at': self.user.updated_at.isoformat(),
+        })).status_code, 422)
+
+    async def test_concurrent_admin_deactivation_preserves_last_admin(self):
+        second_admin = await self.admin_client.post('/api/users', json={
+            'name': 'Second admin', 'email': f'{uuid4().hex}@example.com', 'password': self.password,
+        })
+        self.assertEqual(second_admin.status_code, 200, second_admin.text)
+        async with self.factory() as session:
+            user = await session.get(User, UUID(second_admin.json()['id']))
+            user.is_admin = True
+            await session.execute(User.__table__.update().where(User.id.not_in([self.admin.id, user.id])).values(is_admin=False))
+            await session.commit()
+            admin_rows = [await session.get(User, self.admin.id), user]
+            payloads = [{
+                'name': row.name, 'email': row.email, 'enabled': False,
+                'updated_at': row.updated_at.isoformat(),
+            } for row in admin_rows]
+            identities = [str(row.id) for row in admin_rows]
+        ready = asyncio.Event()
+        arrivals = 0
+        import_lock = routes.import_lock
+
+        async def synchronized_lock(db, key):
+            nonlocal arrivals
+            arrivals += 1
+            if arrivals == 2:
+                ready.set()
+            await asyncio.wait_for(ready.wait(), timeout=5)
+            await import_lock(db, key)
+
+        with patch.object(routes, 'import_lock', side_effect=synchronized_lock):
+            responses = await asyncio.gather(*[
+                self.admin_client.put(f'/api/users/{identity}', json=payload)
+                for identity, payload in zip(identities, payloads)
+            ])
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 409],
+                         [response.text for response in responses])
+        async with self.factory() as session:
+            remaining = await session.scalar(select(User.id).where(User.is_admin.is_(True), User.enabled.is_(True)))
+        self.assertIsNotNone(remaining)
+
+    async def test_last_admin_protection(self):
+        async with self.factory() as session:
+            admins = (await session.scalars(select(User).where(User.is_admin.is_(True), User.id != self.admin.id))).all()
+            for admin in admins:
+                admin.is_admin = False
+            await session.commit()
+        response = await self.admin_client.put(f'/api/users/{self.admin.id}', json={
+            'name': self.admin.name, 'email': self.admin.email, 'enabled': False,
+            'updated_at': self.admin.updated_at.isoformat(),
+        })
+        self.assertEqual(response.status_code, 409, response.text)
+        second_admin = await self.admin_client.post('/api/users', json={
+            'name': 'Second admin', 'email': f'{uuid4().hex}@example.com', 'password': self.password,
+        })
+        self.assertEqual(second_admin.status_code, 200, second_admin.text)
+        async with self.factory() as session:
+            current_admin = await session.get(User, self.admin.id)
+            payload_updated_at = current_admin.updated_at.isoformat()
+        response = await self.admin_client.put(f'/api/users/{self.admin.id}', json={
+            'name': 'Renamed admin', 'email': self.admin.email, 'enabled': True,
+            'updated_at': payload_updated_at,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()['is_admin'])
+        updated_at = response.json()['updated_at']
+        response = await self.admin_client.put(f'/api/users/{self.admin.id}', json={
+            'name': 'Edited admin', 'email': self.admin.email, 'enabled': True,
+            'updated_at': updated_at,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['name'], 'Edited admin')
+        self.assertTrue(response.json()['is_admin'])
+
+    async def test_video_creator_conflict(self):
+        for space in ('work', 'benchmark'):
+            first = await self.create_creator(space)
+            second = await self.create_creator(space)
+            bvid = 'BV1234567890'
+            client = self.client if space == 'work' else self.admin_client
+            created = await client.post(f'/api/{space}/videos', json={
+                'creator_id': first['id'], 'bvid': bvid, 'title': 'First',
+                'published_at': '2026-12-12T00:00:00Z',
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+            conflict = await client.post(f'/api/{space}/videos', json={
+                'creator_id': second['id'], 'bvid': bvid, 'title': 'Second',
+                'published_at': '2026-12-12T00:00:00Z',
+            })
+            self.assertEqual(conflict.status_code, 409, conflict.text)
+
+    async def test_work_creator_owner_constraint(self):
+        creator = await self.create_creator('work')
+        other_id = await self.switch_user()
+        other_client = httpx.AsyncClient(transport=self.client._transport, base_url='http://testserver',
+                                        headers={'X-Requested-With': 'BilibiliToyTools'})
+        try:
+            with self.assertRaises(IntegrityError):
+                async with self.factory.begin() as session:
+                    session.add(WorkVideo(user_id=UUID(other_id), creator_id=UUID(creator['id']),
+                                         bvid='BV1234567890', title='Invalid', category='Other',
+                                         published_at=utcnow()))
+        finally:
+            await other_client.aclose()
+
+    async def test_authentication_hash_session_and_revocation(self):
+        self.assertNotEqual(self.user.password_hash, self.password)
+        self.assertTrue(check_password(self.password, self.user.password_hash))
+        self.assertFalse(check_password(self.password.strip(), self.user.password_hash))
+        token = self.client.cookies.get(COOKIE)
+        async with self.factory() as session:
+            stored = await session.scalar(select(Session).where(Session.token_hash == token_hash(token)))
+            self.assertIsNotNone(stored)
+            self.assertNotEqual(stored.token_hash, token)
+        response = await self.client.get('/api/auth/me')
+        self.assertEqual(response.json()['id'], str(self.user.id))
+        self.assertNotIn('password_hash', response.json())
+        self.assertEqual((await self.client.post('/api/auth/logout')).status_code, 204)
+        self.client.cookies.set(COOKIE, token)
+        self.assertEqual((await self.client.get('/api/auth/me')).status_code, 401)
+        invalid = await self.client.post('/api/auth/login', json={'email': self.email, 'password': 'wrong'})
+        self.assertEqual(invalid.status_code, 401)
+        self.assertEqual(invalid.json()['code'], 'unauthenticated')
+        self.assertTrue(invalid.json()['request_id'])
+
+    async def test_expired_session_and_disabled_user_are_rejected(self):
+        token = self.client.cookies.get(COOKIE)
+        async with self.factory() as session:
+            stored = await session.scalar(select(Session).where(Session.token_hash == token_hash(token)))
+            stored.expires_at = utcnow() - timedelta(seconds=1)
+            await session.commit()
+        self.assertEqual((await self.client.get('/api/auth/me')).status_code, 401)
+        response = await self.client.post('/api/auth/login', json={'email': self.email, 'password': self.password})
+        self.assertEqual(response.status_code, 200)
+        async with self.factory() as session:
+            user = await session.get(User, self.user.id)
+            user.enabled = False
+            await session.commit()
+        self.assertEqual((await self.client.get('/api/auth/me')).status_code, 401)
+        response = await self.client.post('/api/auth/login', json={'email': self.email, 'password': self.password})
+        self.assertEqual(response.status_code, 401)
+
+    async def test_shared_creator_preserves_first_adder_and_filters(self):
+        creator = await self.create_creator(uid='000' + str(uuid4().int)[:20])
+        second_id = await self.switch_user()
+        duplicate = await self.create_creator(uid=creator['uid'], name='Duplicate')
+        self.assertEqual(duplicate['id'], creator['id'])
+        self.assertEqual(duplicate['created_by'], str(self.user.id))
+        updated = await self.client.put(f"/api/benchmark/creators/{creator['id']}", json={
+            'name': 'Updated', 'version': creator['version'], 'category_ids': [],
+        })
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()['created_by_name'], 'First user')
+        self.assertEqual(updated.json()['updated_by'], second_id)
+        response = await self.client.get('/api/benchmark/creators', params={'created_by': str(self.user.id)})
+        self.assertIn(creator['id'], [row['id'] for row in response.json()['items']])
+
+    async def test_category_normalization_and_delete_preserve_video(self):
+        name = f'Category-{uuid4().hex}'
+        category = await self.client.post('/api/benchmark/categories', json={'name': f' {name.upper()} '})
+        self.assertEqual(category.status_code, 200, category.text)
+        category = category.json()
+        duplicate = await self.client.post('/api/benchmark/categories', json={'name': name.lower()})
+        self.assertEqual(duplicate.status_code, 409)
+        creator = await self.create_creator(category_ids=[category['id']])
+        video = await self.create_video(creator)
+        response = await self.client.delete(f"/api/benchmark/categories/{category['id']}", params={'version': 1})
+        self.assertEqual(response.status_code, 204, response.text)
+        row = await self.client.get(f"/api/benchmark/creators/{creator['id']}")
+        self.assertEqual(row.json()['category_ids'], [])
+        self.assertEqual((await self.client.get(f"/api/benchmark/videos/{video['id']}")).status_code, 200)
+
+    async def test_work_owner_isolation_and_spaces_allow_same_uid(self):
+        work = await self.create_creator('work')
+        benchmark = await self.create_creator(uid=work['uid'])
+        self.assertNotEqual(work['id'], benchmark['id'])
+        video = await self.create_video(work, 'work')
+        await self.switch_user()
+        self.assertEqual((await self.client.get(f"/api/work/creators/{work['id']}")).status_code, 404)
+        self.assertEqual((await self.client.get(f"/api/work/videos/{video['id']}")).status_code, 404)
+        self.assertEqual((await self.client.get('/api/work/creators')).json()['total'], 0)
+        self.assertEqual((await self.client.get(f"/api/benchmark/creators/{benchmark['id']}")).status_code, 200)
+        self.assertEqual((await self.client.post('/api/work/videos', json={
+            'creator_id': work['id'], 'bvid': 'BV1234567890', 'title': 'Forbidden',
+            'published_at': '2026-12-12T00:00:00Z',
+        })).status_code, 404)
+
+    async def test_validation_version_and_transaction_rollback(self):
+        for payload in ({'uid': '0', 'name': 'Invalid'}, {'uid': 123, 'name': 'Invalid'},
+                        {'uid': '123', 'name': ' '}, {'uid': '123', 'name': 'Invalid', 'created_by': str(self.user.id)}):
+            self.assertEqual((await self.client.post('/api/benchmark/creators', json=payload)).status_code, 422)
+        creator = await self.create_creator()
+        response = await self.client.put(f"/api/benchmark/creators/{creator['id']}", json={
+            'name': 'Rejected', 'version': 1, 'category_ids': [str(uuid4())],
+        })
+        self.assertEqual(response.status_code, 422)
+        row = (await self.client.get(f"/api/benchmark/creators/{creator['id']}")).json()
+        self.assertEqual(row['name'], creator['name'])
+        for expected in (200, 409):
+            response = await self.client.put(f"/api/benchmark/creators/{creator['id']}", json={'name': 'Updated', 'version': 1})
+            self.assertEqual(response.status_code, expected, response.text)
+        self.assertEqual((await self.client.get('/api/benchmark/creators?page_size=101')).status_code, 422)
+
+    async def test_concurrent_import_and_updates(self):
+        uid = str(uuid4().int)[:20]
+        responses = await asyncio.gather(*[
+            self.client.post('/api/benchmark/creators', json={'uid': uid, 'name': 'Concurrent'})
+            for _ in range(4)
+        ])
+        self.assertTrue(all(response.status_code == 200 for response in responses),
+                        [response.text for response in responses])
+        identities = {response.json()['id'] for response in responses}
+        self.assertEqual(len(identities), 1)
+        identity = identities.pop()
+        updates = await asyncio.gather(*[
+            self.client.put(f'/api/benchmark/creators/{identity}', json={'name': name, 'version': 1})
+            for name in ('Update A', 'Update B')
+        ])
+        self.assertEqual(sorted(response.status_code for response in updates), [200, 409])
+
+    async def test_task_ownership_and_link_validation(self):
+        creator = await self.create_creator('work')
+        video = await self.create_video(creator, 'work')
+        path = f"/api/work/videos/{video['id']}/tasks"
+        payload = {'kind': 'cloud_drive', 'title': 'Drive', 'links': [{'label': 'File', 'url': 'javascript:alert(1)'}]}
+        self.assertEqual((await self.client.post(path, json=payload)).status_code, 422)
+        payload['links'][0]['url'] = 'https://example.com/file'
+        response = await self.client.post(path, json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        identity = response.json()['id']
+        await self.switch_user()
+        self.assertEqual((await self.client.get(path)).status_code, 404)
+        self.assertEqual((await self.client.put(f'/api/work/tasks/{identity}', json={**payload, 'version': 1})).status_code, 404)
+        self.assertEqual((await self.client.delete(f'/api/work/tasks/{identity}?version=1')).status_code, 404)
+
+    async def test_tasks_links_cascade_and_request_protection(self):
+        creator = await self.create_creator('work')
+        video = await self.create_video(creator, 'work')
+        response = await self.client.post(f"/api/work/videos/{video['id']}/tasks", json={
+            'kind': 'cloud_drive', 'title': 'Drive', 'links': [{'label': 'File', 'url': 'https://example.com/file'}],
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        task = response.json()
+        self.assertEqual(len(task['links']), 1)
+        self.assertEqual((await self.client.delete(f"/api/work/videos/{video['id']}?version=1")).status_code, 204)
+        self.assertEqual((await self.client.delete(f"/api/work/tasks/{task['id']}?version=1")).status_code, 404)
+        response = await self.client.post('/api/benchmark/categories', json={'name': 'Rejected'}, headers={'Origin': 'https://untrusted.example'})
+        self.assertEqual(response.status_code, 403)
+        self.client.headers.pop('X-Requested-With')
+        response = await self.client.post('/api/benchmark/categories', json={'name': 'Rejected'})
+        self.assertEqual(response.status_code, 403)
+
+
+class BiliTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_http_success_timeout_rejection_and_invalid_payload(self):
+        client_factory = httpx.AsyncClient
+        cases = [
+            ({'code': 0, 'data': {'value': 1}}, None),
+            ({'code': -412, 'message': 'blocked'}, 502),
+            ([], 502),
+        ]
+        for payload, status in cases:
+            transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+            with patch.object(bili_service.httpx, 'AsyncClient', return_value=client_factory(transport=transport)):
+                if status:
+                    with self.assertRaises(HTTPException) as caught:
+                        await bili_service.fetch_data('/x/web-interface/card', {'mid': '1'})
+                    self.assertEqual(caught.exception.status_code, status)
+                else:
+                    self.assertEqual(await bili_service.fetch_data('/x/web-interface/card', {'mid': '1'}), {'value': 1})
+
+        def timeout(request):
+            raise httpx.ReadTimeout('timeout', request=request)
+
+        with patch.object(bili_service.httpx, 'AsyncClient', return_value=client_factory(transport=httpx.MockTransport(timeout))):
+            with self.assertRaises(HTTPException) as caught:
+                await bili_service.fetch_data('/x/web-interface/card', {'mid': '1'})
+            self.assertEqual(caught.exception.status_code, 504)
+
+    async def test_verify_requires_authorized_bili_identity(self):
+        with self.assertRaises(HTTPException) as caught:
+            await bili_service.verify_triple('BV1234567890')
+        self.assertEqual(caught.exception.status_code, 501)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

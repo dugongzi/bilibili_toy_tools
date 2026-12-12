@@ -1,17 +1,186 @@
-from pydantic import BaseModel, Field
+import re
+import unicodedata
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+from uuid import UUID
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+Name = Annotated[str, Field(min_length=1, max_length=200)]
+Count = Annotated[int, Field(ge=0, le=2147483647)]
 
 
-class VerifyRequest(BaseModel):
-    """三连校验入参"""
-
-    bvid: str = Field(..., description="稿件 BV 号")
+class Input(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
 
 
-class VerifyResult(BaseModel):
-    """三连校验出参"""
+class Login(Input):
+    email: str = Field(min_length=3, max_length=254, pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+    password: str = Field(min_length=1, max_length=1024)
+    remember: bool = False
 
-    bvid: str
-    liked: bool = False
-    coined: bool = False
-    favorited: bool = False
-    passed: bool = False
+    @field_validator('email')
+    @classmethod
+    def normalize_email(cls, value):
+        return value.casefold()
+
+    @field_validator('password', mode='before')
+    @classmethod
+    def preserve_password(cls, value):
+        return value
+
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=False)
+
+
+class UserInput(Input):
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=254, pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+    password: str = Field(min_length=1, max_length=1024)
+    enabled: bool = True
+
+    @field_validator('password', mode='before')
+    @classmethod
+    def preserve_password(cls, value):
+        return value
+
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=False)
+
+    @field_validator('email')
+    @classmethod
+    def normalize_email(cls, value):
+        return value.casefold()
+
+
+class UserUpdate(Input):
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=254, pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+    enabled: bool
+    password: str | None = Field(default=None, min_length=1, max_length=1024)
+    updated_at: datetime
+
+    @field_validator('password', mode='before')
+    @classmethod
+    def preserve_password(cls, value):
+        return value
+
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=False)
+
+    @field_validator('email')
+    @classmethod
+    def normalize_email(cls, value):
+        return value.casefold()
+
+
+class VideoLinkImport(Input):
+    input: str = Field(min_length=1, max_length=2048)
+
+
+class CreatorInput(Input):
+    uid: str = Field(pattern=r'^[0-9]{1,32}$')
+    name: Name
+    followers: Count = 0
+    category_ids: list[UUID] = Field(default_factory=list, max_length=100)
+
+    @field_validator('uid')
+    @classmethod
+    def normalize_uid(cls, value):
+        normalized = value.lstrip('0') or '0'
+        if normalized == '0':
+            raise ValueError('UID 必须大于零')
+        return normalized
+
+
+class CreatorImport(Input):
+    uid: str = Field(pattern=r'^[0-9]{1,32}$')
+
+    @field_validator('uid')
+    @classmethod
+    def normalize_uid(cls, value):
+        return CreatorInput.normalize_uid(value)
+
+
+class VideoImport(Input):
+    creator_id: UUID
+    bvid: str = Field(pattern=r'^BV[a-zA-Z0-9]{10}$')
+
+
+class CreatorUpdate(Input):
+    version: int = Field(ge=1)
+    name: Name
+    followers: Count = 0
+    category_ids: list[UUID] = Field(default_factory=list, max_length=100)
+
+
+class CategoryInput(Input):
+    name: str = Field(min_length=1, max_length=120)
+
+    @field_validator('name')
+    @classmethod
+    def normalize_name(cls, value):
+        value = unicodedata.normalize('NFKC', value).strip().casefold()
+        if not value or len(value) > 120:
+            raise ValueError('分类名称无效')
+        return value
+
+
+class CategoryUpdate(CategoryInput):
+    version: int = Field(ge=1)
+
+
+class VideoInput(Input):
+    creator_id: UUID
+    bvid: str = Field(pattern=r'^BV[a-zA-Z0-9]{10}$')
+    title: Annotated[str, Field(min_length=1, max_length=500)]
+    category: str = Field(default='未分类', min_length=1, max_length=120)
+    views: Count = 0
+    likes: Count = 0
+    published_at: datetime
+
+    @field_validator('published_at')
+    @classmethod
+    def timezone_required(cls, value):
+        if value.tzinfo is None:
+            raise ValueError('发布时间必须包含时区')
+        return value.astimezone(timezone.utc)
+
+
+class VideoUpdate(VideoInput):
+    version: int = Field(ge=1)
+
+
+class LinkInput(Input):
+    label: Name
+    url: str = Field(max_length=2048)
+    code: str = Field(default='', max_length=200)
+    position: int = Field(default=0, ge=0)
+
+    @field_validator('url')
+    @classmethod
+    def safe_url(cls, value):
+        parsed = urlsplit(value)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError('链接必须是 HTTP(S) 地址')
+        return value
+
+
+class TaskInput(Input):
+    kind: Literal['qwen_office', 'cloud_drive']
+    title: Name
+    intro: str = Field(default='', max_length=2000)
+    instruction: str = Field(default='', max_length=20000)
+    skill_name: str = Field(default='', max_length=200)
+    skill_description: str = Field(default='', max_length=2000)
+    description: str = Field(default='', max_length=4000)
+    position: int = Field(default=0, ge=0)
+    links: list[LinkInput] = Field(default_factory=list, max_length=100)
+
+
+class TaskUpdate(TaskInput):
+    version: int = Field(ge=1)
+
+
+class TaskCollection(Input):
+    version: int = Field(ge=1)
+    tasks: list[TaskInput] = Field(max_length=100)
+    task_versions: dict[UUID, int] = Field(default_factory=dict)
