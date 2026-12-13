@@ -252,6 +252,19 @@ class TaskUpdate(TaskInput):
     version: int = Field(ge=1)
 
 
+class PublicClaim(Input):
+    uid: str = Field(pattern=r'^[1-9][0-9]{0,31}$')
+    bvid: str = Field(pattern=r'^BV[a-zA-Z0-9]{10}$')
+    followed: Literal[True]
+    liked: Literal[True]
+    coined: Literal[True]
+    favorited: Literal[True]
+
+
+class DownloadClick(Input):
+    claim_token: str = Field(min_length=1, max_length=20000)
+
+
 class TaskCollection(Input):
     version: int = Field(ge=1)
     tasks: list[TaskInput] = Field(max_length=100)

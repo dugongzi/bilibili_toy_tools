@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from app.auth import Actor, Admin, COOKIE, DB, check_password, current_user, hash_password, token_hash
 from app.config import settings
 from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, QwenConfig, Session, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
-from app.schemas import CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
+from app.schemas import PublicClaim, DownloadClick, CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
 from app.services import bili_service, skill_service, resource_entry_service
 
 router = APIRouter()
@@ -668,8 +668,6 @@ def preview_download_url(config, os='windows'):
 @router.api_route('/s/{token}', methods=['GET', 'HEAD'], include_in_schema=False)
 async def read_skill(token: str, request: Request, db: DB):
     headers = skill_service.RESPONSE_HEADERS
-    if settings.app_env != 'local' or not settings.local_resource_preview:
-        return PlainTextResponse('404 Not Found', status_code=404, headers=headers)
     target = await skill_service.parse_token(token, db)
     if target is None:
         return PlainTextResponse('404 Not Found', status_code=404, headers=headers)
@@ -709,8 +707,12 @@ async def read_skill(token: str, request: Request, db: DB):
 async def preview_claim(video_id: UUID, request: Request, actor: Actor, db: DB):
     require_local_preview(request)
     video = await lookup(db, WorkVideo, video_id, actor)
+    return await claim_video_tasks(video, db, local_preview=True)
+
+
+async def claim_video_tasks(video, db, local_preview=False):
     config, _ = await read_qwen_config(db, video.user_id)
-    rows = (await db.scalars(select(VideoTask).where(VideoTask.video_id == video_id).order_by(VideoTask.position, VideoTask.id))).all()
+    rows = (await db.scalars(select(VideoTask).where(VideoTask.video_id == video.id).order_by(VideoTask.position, VideoTask.id))).all()
     two_step_unlock = config['enabled'] and config['two_step_unlock']
     items = []
     for row in rows:
@@ -728,9 +730,47 @@ async def preview_claim(video_id: UUID, request: Request, actor: Actor, db: DB):
         download_url_macos = preview_download_url(config, 'macos') if two_step_unlock else ''
     except HTTPException:
         download_url_macos = ''
+    qwen_tasks = [row for row in rows if row.kind == 'qwen_office']
+    receipt, expires = skill_service.build_receipt(video, qwen_tasks) if two_step_unlock and qwen_tasks and not local_preview else ('', None)
     await db.commit()
-    return {'local_preview': True, 'triple_completed': True, 'tasks': items, 'download_url': download_url,
-            'download_url_macos': download_url_macos, 'two_step_unlock': two_step_unlock}
+    return {'local_preview': local_preview, 'triple_completed': True, 'tasks': items, 'download_url': download_url,
+            'download_url_macos': download_url_macos, 'two_step_unlock': two_step_unlock,
+            'claim_token': receipt, 'claim_expires_at': expires}
+
+
+async def public_video(video_id, db):
+    video = await db.scalar(select(WorkVideo).join(User, User.id == WorkVideo.user_id)
+                            .where(WorkVideo.id == video_id, User.enabled.is_(True)))
+    if video is None:
+        raise HTTPException(404, '视频不存在或作者已停用')
+    return video
+
+
+@router.post('/api/public/videos/{video_id}/claim')
+async def public_claim(video_id: UUID, payload: PublicClaim, db: DB):
+    video = await public_video(video_id, db)
+    creator = await db.get(WorkCreator, video.creator_id)
+    if creator is None or creator.uid != payload.uid or video.bvid != payload.bvid:
+        raise HTTPException(409, '领取的视频与作者不匹配')
+    # SDK 检查由客户端上报，服务端没有独立验证 B 站用户互动的凭据。
+    return await claim_video_tasks(video, db)
+
+
+@router.post('/api/public/videos/{video_id}/tasks/{identity}/download-click')
+async def public_download_click(video_id: UUID, identity: UUID, payload: DownloadClick, db: DB,
+                                os: Literal['windows', 'macos'] = 'windows'):
+    video = await public_video(video_id, db)
+    row = await db.scalar(select(VideoTask).where(VideoTask.id == identity, VideoTask.video_id == video_id))
+    if row is None or row.kind != 'qwen_office':
+        raise HTTPException(404, '千问任务不存在')
+    skill_service.validate_receipt(payload.claim_token, video, row)
+    config, _ = await read_qwen_config(db, video.user_id)
+    if not (config['enabled'] and config['two_step_unlock']):
+        raise HTTPException(409, '两步解锁配置已变化，请重新领取')
+    preview_download_url(config, os)
+    result = skill_service.build_claim(row, db)
+    await db.commit()
+    return result
 
 
 @router.post('/api/local-preview/tasks/{identity}/download-click')

@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import json
@@ -52,6 +53,31 @@ class SkillAccessLogFilter(logging.Filter):
 
 def token_digest(token):
     return hmac.new(settings.skill_signing_secret.encode(), b'skill-link-v2:' + token.encode(), hashlib.sha256).hexdigest()
+
+
+def build_receipt(video, tasks):
+    require_configuration()
+    expires = int(time.time()) + 900
+    payload = {'video': str(video.id), 'version': video.version, 'expires': expires,
+               'tasks': {str(task.id): task_digest(task) for task in tasks}}
+    body = base64.urlsafe_b64encode(json.dumps(payload, separators=(',', ':')).encode()).decode().rstrip('=')
+    signature = hmac.new(settings.skill_signing_secret.encode(), ('claim-v1:' + body).encode(), hashlib.sha256).hexdigest()
+    return body + '.' + signature, expires
+
+
+def validate_receipt(token, video, task):
+    try:
+        body, signature = token.split('.')
+        expected = hmac.new(settings.skill_signing_secret.encode(), ('claim-v1:' + body).encode(), hashlib.sha256).hexdigest()
+        if len(settings.skill_signing_secret.encode()) < 32 or not hmac.compare_digest(signature, expected):
+            raise ValueError
+        payload = json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))
+        if (payload['expires'] <= time.time() or payload['video'] != str(video.id)
+                or payload['version'] != video.version
+                or payload['tasks'].get(str(task.id)) != task_digest(task)):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise HTTPException(403, '领取凭据无效、已到期或任务已更新，请重新领取')
 
 
 def build_claim(task, db):
