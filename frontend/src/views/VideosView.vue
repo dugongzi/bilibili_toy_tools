@@ -125,7 +125,7 @@ function openEditor(video: DemoVideo, mode: 'tasks' | 'info') {
 
 function addTask(kind: VideoTask['kind']) {
   if (kind === 'qwen-office') {
-    draftTasks.value.push({ kind, title: '', intro: '', skillName: '', skillDescription: '', instruction: '' })
+    draftTasks.value.push({ kind, title: '千问办公', intro: '', skillName: '', skillDescription: '', instruction: '' })
   } else {
     draftTasks.value.push({ kind, title: '', description: '', links: [{ label: '', url: '', code: '' }] })
   }
@@ -164,14 +164,11 @@ async function saveEditor() {
   } else {
     const tasks = copyTasks(draftTasks.value)
     for (const [index, task] of tasks.entries()) {
-      task.title = task.title.trim()
       if (task.kind === 'qwen-office') {
-        task.intro = task.intro.trim()
-        task.skillName = task.skillName.trim()
-        task.skillDescription = task.skillDescription.trim()
         task.instruction = task.instruction.trim()
-        if (!task.title || !task.intro || !task.skillName || !task.skillDescription || !task.instruction) {
-          editorError.value = `请填写第 ${index + 1} 个任务的全部字段，内容不能只有空白。`
+        if (!task.title.trim()) task.title = '千问办公'
+        if (!task.instruction) {
+          editorError.value = `请填写第 ${index + 1} 个任务的执行指引，内容不能只有空白。`
           return
         }
       } else {
@@ -211,10 +208,6 @@ async function confirmDelete() {
     await loadWorkData()
     notice.value = '视频及其任务已删除。'
   })
-}
-
-function skillMarkdown(task: Extract<VideoTask, { kind: 'qwen-office' }>) {
-  return `---\nname: ${JSON.stringify(task.skillName)}\ndescription: ${JSON.stringify(task.skillDescription)}\n---\n\n# 执行指引\n\n${task.instruction}`
 }
 
 function closeOnEscape(event: KeyboardEvent) {
@@ -384,8 +377,8 @@ onBeforeUnmount(() => {
             <span class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span>
             <h3>{{ task.title }}</h3>
             <template v-if="task.kind === 'qwen-office'">
-              <p>{{ task.intro }}</p>
-              <pre>{{ skillMarkdown(task) }}</pre>
+              <h4>执行指引</h4>
+              <pre>{{ task.instruction }}</pre>
             </template>
             <template v-else>
               <p>{{ task.description }}</p>
@@ -423,14 +416,11 @@ onBeforeUnmount(() => {
               <fieldset v-for="(task, index) in draftTasks" :key="index" class="task-editor">
                 <legend>任务 {{ index + 1 }} · {{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</legend>
                 <button class="danger-button remove-task" type="button" @click="draftTasks.splice(index, 1)">删除此任务</button>
-                <label>任务标题<input v-model="task.title" required></label>
                 <template v-if="task.kind === 'qwen-office'">
-                  <label>简介<textarea v-model="task.intro" rows="2" required></textarea></label>
-                  <label>Skill name<input v-model="task.skillName" required></label>
-                  <label>Skill description<textarea v-model="task.skillDescription" rows="2" required></textarea></label>
                   <label>执行指引<textarea v-model="task.instruction" rows="5" required></textarea></label>
                 </template>
                 <template v-else>
+                  <label>任务标题<input v-model="task.title" required></label>
                   <label>资料描述<textarea v-model="task.description" rows="3" required></textarea></label>
                   <fieldset v-for="(link, linkIndex) in task.links" :key="linkIndex" class="link-editor">
                     <legend>网盘链接 {{ linkIndex + 1 }}</legend>
