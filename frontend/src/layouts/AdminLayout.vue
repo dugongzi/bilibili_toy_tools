@@ -14,7 +14,7 @@ const collapsed = ref(false)
 const mobileOpen = ref(false)
 const accountOpen = ref(false)
 const currentWorkspace = computed(() => workspaces.find((item) => item.id === route.meta.workspace) ?? workspaces[0])
-const activeModules = computed(() => currentWorkspace.value.modules.filter((item) => item.path !== '/users' || currentUser.value.is_admin))
+const activeModules = computed(() => currentWorkspace.value.modules.filter((item) => !['/users', '/runtime-logs'].includes(item.path) || currentUser.value.is_admin))
 const groups = computed(() => [...new Set(activeModules.value.map((item) => item.group))])
 function switchWorkspace(event: Event) {
   const workspace = workspaces.find((item) => item.id === (event.target as HTMLSelectElement).value)
@@ -24,6 +24,9 @@ const title = computed(() => String(route.meta.title ?? '数据概览'))
 watch(() => route.path, () => { mobileOpen.value = false; accountOpen.value = false })
 watch(() => currentUser.value.id, (id) => {
   if (!id) void router.replace('/login')
+})
+watch(() => currentUser.value.is_admin, (admin) => {
+  if (!admin && route.path === '/runtime-logs') void router.replace('/dashboard')
 })
 async function logout() {
   if (loggingOut.value) return

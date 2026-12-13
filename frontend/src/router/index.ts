@@ -6,6 +6,7 @@ import AccountsView from '../views/AccountsView.vue'
 import VideosView from '../views/VideosView.vue'
 import UsersView from '../views/UsersView.vue'
 import ModuleView from '../views/ModuleView.vue'
+import RuntimeLogsView from '../views/RuntimeLogsView.vue'
 import BenchmarkView from '../views/BenchmarkView.vue'
 import CategoryManagementView from '../views/CategoryManagementView.vue'
 
@@ -16,6 +17,7 @@ export const modules = [
   { path: '/categories', title: '分类管理', icon: 'content', group: '工作空间', description: '分别管理账号分类与视频分类', component: CategoryManagementView },
   { path: '/users', title: '用户管理', icon: 'content', group: '系统管理', description: '配置允许登录本站的用户账号', component: UsersView },
   { path: '/site-settings', title: '站点设置', icon: 'settings', group: '系统管理', description: '站点基础配置', component: ModuleView },
+  { path: '/runtime-logs', title: '运行日志', icon: 'diagnostics', group: '系统管理', description: '查看当前进程运行日志', component: RuntimeLogsView },
 ] as const
 
 export const benchmarkModules = [
@@ -49,7 +51,7 @@ const router = createRouter({
 router.beforeEach(async (to) => {
   try { await restoreSession() } catch { /* 服务暂不可用时可在登录页重试。 */ }
   if (to.path !== '/login' && !isLoggedIn()) return '/login'
-  if (to.path === '/users' && !currentUser.value.is_admin) return '/dashboard'
+  if (['/users', '/runtime-logs'].includes(to.path) && !currentUser.value.is_admin) return '/dashboard'
   if (to.path === '/login' && isLoggedIn()) return '/dashboard'
 })
 

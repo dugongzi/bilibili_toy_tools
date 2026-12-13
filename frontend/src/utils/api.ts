@@ -27,7 +27,7 @@ export async function request<T>(path: string, method = 'GET', body?: unknown): 
       onUnauthorized()
       if (!path.startsWith('/auth/') && window.location.pathname !== '/login') window.location.assign('/login')
     }
-    throw new ApiError(response.status, error.code ?? 'request_failed', error.message ?? '请求失败', error.request_id ?? '')
+    throw new ApiError(response.status, error.code ?? 'request_failed', error.message ?? error.detail ?? '请求失败', error.request_id ?? '')
   }
   return response.status === 204 ? undefined as T : response.json()
 }

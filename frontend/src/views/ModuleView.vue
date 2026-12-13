@@ -178,7 +178,7 @@ button { cursor: pointer; }
 .primary:hover:not(:disabled) { background: #f25d85; }
 .secondary { border: 1px solid #e3e5e7; background: white; color: #61666d; }
 button:disabled { opacity: .55; cursor: not-allowed; }
-.settings-tabs { display: flex; gap: 8px; margin-bottom: 24px; border-bottom: 1px solid #e3e5e7; }
+.settings-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; border-bottom: 1px solid #e3e5e7; }
 .settings-tabs button { padding: 12px 18px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #61666d; font: inherit; }
 .settings-tabs button.active { border-bottom-color: #fb7299; color: #d64d77; font-weight: 600; }
 .settings-tabs button:focus-visible { outline: 2px solid #fb7299; outline-offset: 2px; }
