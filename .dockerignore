@@ -13,6 +13,9 @@ frontend/node_modules/
 frontend/dist/
 frontend/dist-ssr/
 
+# 独立前端，整个目录排除出 Docker 构建上下文
+bilibili_frontend/
+
 # 版本控制与 IDE
 .git/
 .idea/
