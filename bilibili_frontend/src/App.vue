@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
-import {author, share, toy, video} from 'bilibili-toy'
+import {author, share, toy, video, user} from 'bilibili-toy'
+import {eventPayload, claimIdentity, recommendationItems, visitorId, recommendationMetadata as batchMetadata, recommendationExpired, clickedRecommendation} from './growth.mjs'
 import qwenworkLogo from './assets/qwenwork-logo.png'
 
 type Resource = {
@@ -61,10 +62,139 @@ type Claim = {
   claim_token: string;
   claim_expires_at?: number;
   triple_completed: boolean;
+  triple_count: number | null;
+  identity_available: boolean;
   tasks: Task[];
   download_url: string;
   download_url_macos?: string;
   two_step_unlock: boolean
+}
+
+type Placement = 'claim'
+type RecommendationItem = {video_id: string; rule: string}
+type RecommendationBatch = {scheme_id: string | null; items: RecommendationItem[]; recommendation_token?: string; expires_at?: string}
+type RecommendationClick = {video_id: string; scheme_id: string; placement: Placement; recommendation_token: string; recommendation_click_id: string}
+type RankingItem = {video_id: string; title: string; claims: number}
+const entryId = new URLSearchParams(window.location.search).get('entry') || ''
+let anonymousVisitor = ''
+function anonymousContext() {
+  if (!anonymousVisitor) {
+    let storage: Storage | undefined
+    let sessionStorage: Storage | undefined
+    try { storage = window.localStorage } catch { /* 尝试会话存储 */ }
+    try { sessionStorage = window.sessionStorage } catch { /* 使用内存访客 ID */ }
+    anonymousVisitor = visitorId(storage, () => crypto.randomUUID(), sessionStorage)
+  }
+  return {visitor_id: anonymousVisitor, event_id: crypto.randomUUID(), device: /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent) ? 'mobile' : 'pc'}
+}
+function trackDownload() {
+  const resource = selected.value || resources.value.find(resource => resource.bvid === fromBvid.value) || resources.value[0]
+  if (resource) track('download_click', resource.id)
+}
+function track(event: string, videoId: string, recommendation?: {scheme_id: string; placement: Placement; recommendation_token?: string}, context = anonymousContext()) {
+  if (!videoId) return
+  return fetch(`/api/public/videos/${encodeURIComponent(videoId)}/events`, {
+    method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'BilibiliToyTools'}, keepalive: true, signal: AbortSignal.timeout(15000),
+    body: JSON.stringify(eventPayload(event, context.visitor_id, context.event_id, context.device, recommendation)),
+  }).catch(() => {})
+}
+const rankingOpen = ref(false)
+const rankingDialog = ref<HTMLElement | null>(null)
+let rankingPreviousFocus: HTMLElement | null = null
+function openRanking() {
+  rankingPreviousFocus = document.activeElement as HTMLElement | null
+  rankingOpen.value = true
+  void loadRanking()
+  void nextTick(() => rankingDialog.value?.focus())
+}
+function closeRanking() {
+  rankingOpen.value = false
+  rankingPreviousFocus?.focus()
+}
+const rankingDays = ref(7)
+const ranking = ref<RankingItem[]>([])
+const rankingStatus = ref('')
+let rankingVersion = 0
+async function loadRanking() {
+  const version = ++rankingVersion
+  rankingStatus.value = '正在加载排行榜…'
+  try {
+    const response = await fetch(`/api/public/entry/${encodeURIComponent(entryId)}/ranking?days=${rankingDays.value}`, {signal: AbortSignal.timeout(15000)})
+    if (!response.ok) throw new Error()
+    const data = await response.json() as {items: RankingItem[]}
+    if (version !== rankingVersion) return
+    ranking.value = data.items
+    rankingStatus.value = data.items.length ? '' : '暂无排行数据'
+  } catch {
+    if (version === rankingVersion) rankingStatus.value = '排行榜暂不可用，请重试。'
+  }
+}
+watch(rankingDays, () => { void loadRanking() })
+function openRanked(item: RankingItem) {
+  const resource = resources.value.find(resource => resource.id === item.video_id)
+  if (resource) {
+    closeRanking()
+    openModal(resource)
+  }
+}
+const recommendationBatches = ref<Record<string, RecommendationBatch>>({})
+const recommendationLoading = ref<Record<string, boolean>>({})
+const recommendationErrors = ref<Record<string, string>>({})
+const recommendationExposures = new Set<string>()
+function recommendationKey(placement: Placement, exclude = '') { return `${placement}:${exclude}` }
+function recommended(placement: Placement, exclude = ''): Resource[] {
+  return recommendationItems(recommendationBatches.value[recommendationKey(placement, exclude)]?.items || [], resources.value, exclude)
+}
+function recommendationMetadata(placement: Placement, resource: Resource, exclude = '') {
+  return batchMetadata(recommendationBatches.value[recommendationKey(placement, exclude)], placement, resource.id)
+}
+function exposeRecommendation(element: unknown, placement: Placement, resource: Resource, exclude = '') {
+  if (!(element instanceof HTMLElement) || observedRecommendationElements.has(element)) return
+  const metadata = recommendationMetadata(placement, resource, exclude)
+  if (!metadata) return
+  const key = `${metadata.recommendation_token}:${resource.id}`
+  if (recommendationExposures.has(key)) return
+  const record = () => {
+    if (!claim.value || selected.value?.id !== exclude || recommendationExposures.has(key)) return
+    recommendationExposures.add(key)
+    track('recommendation_impression', resource.id, metadata)
+  }
+  if (!('IntersectionObserver' in window)) { record(); return }
+  const observer = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting)) { record(); observer.disconnect(); recommendationObservers.delete(observer) }
+  })
+  recommendationObservers.add(observer)
+  observedRecommendationElements.add(element)
+  observer.observe(element)
+}
+const observedRecommendationElements = new WeakSet<HTMLElement>()
+const recommendationObservers = new Set<IntersectionObserver>()
+async function loadRecommendations(placement: Placement, exclude = '', refresh = false) {
+  if (!claim.value || selected.value?.id !== exclude) return
+  const key = recommendationKey(placement, exclude)
+  if (recommendationLoading.value[key] || (!refresh && recommendationBatches.value[key] && !recommendationExpired(recommendationBatches.value[key]))) return
+  recommendationLoading.value[key] = true
+  recommendationErrors.value[key] = ''
+  try {
+    const query = new URLSearchParams({placement})
+    if (exclude) query.set('exclude_video_id', exclude)
+    const response = await fetch(`/api/public/entry/${encodeURIComponent(entryId)}/recommendations?${query}`, {signal: AbortSignal.timeout(15000)})
+    if (!response.ok) throw new Error()
+    recommendationBatches.value[key] = await response.json() as RecommendationBatch
+  } catch { recommendationErrors.value[key] = '推荐暂不可用，请重试。' }
+  finally { recommendationLoading.value[key] = false }
+}
+let recommendationClickContext: RecommendationClick | undefined
+async function openRecommended(placement: Placement, resource: Resource, exclude = '') {
+  const key = recommendationKey(placement, exclude)
+  if (recommendationExpired(recommendationBatches.value[key])) await loadRecommendations(placement, exclude)
+  const metadata = recommendationMetadata(placement, resource, exclude)
+  openModal(resource)
+  if (metadata && !recommendationExpired(recommendationBatches.value[key])) {
+    const context = anonymousContext()
+    recommendationClickContext = {video_id: resource.id, ...metadata, recommendation_click_id: context.event_id}
+    void track('recommendation_click', resource.id, metadata, context)
+  }
 }
 
 const creator = ref<Creator | null>(null)
@@ -120,6 +250,10 @@ onMounted(async () => {
     promo.value = data.promo || null
     fromBvid.value = data.from_bvid || ''
     status.value = ''
+    const source = resources.value.find(resource => resource.bvid === fromBvid.value) || resources.value[0]
+    if (source) track('page_view', source.id)
+
+    if (!localPreview) void ensureSdk().catch(() => {})
   } catch {
     status.value = '加载失败，请检查网络或稍后重试。'
   }
@@ -232,7 +366,7 @@ async function checkEligibility(bvid: string, uid: string) {
   if (!relation.data || typeof relation.data.isFollowing !== 'boolean' || typeof relation.data.isAuthor !== 'boolean') {
     throw new Error('关注状态字段缺失，请重新检测。')
   }
-  if (relation.data.isAuthor === true) return {followed: true, liked: true, coined: true, favorited: true}
+  if (relation.data.isAuthor === true) return {followed: true, liked: true, coined: true, favorited: true, is_author: true}
   const actions = await withTimeout(video.actions({videos: [{bvid}]}))
   if (actions.status !== 'partial') checkStatus(actions.status)
   const item = actions.items?.find(item => item.bvid === bvid)
@@ -242,7 +376,7 @@ async function checkEligibility(bvid: string, uid: string) {
       || typeof item.coinCount !== 'number' || !Number.isFinite(item.coinCount) || item.coinCount < 0) {
     throw new Error('视频互动状态字段缺失，请重新检测。')
   }
-  return {followed: relation.data.isFollowing, liked: item.liked, coined: item.coinCount > 0, favorited: item.favorited}
+  return {followed: relation.data.isFollowing, liked: item.liked, coined: item.coinCount > 0, favorited: item.favorited, is_author: false}
 }
 
 async function previewRequest<T>(path: string, body?: unknown): Promise<T> {
@@ -258,8 +392,17 @@ async function previewRequest<T>(path: string, body?: unknown): Promise<T> {
   return data as T
 }
 
-async function claimResource() {
+function optionalProfile() {
+  try {
+    return withTimeout(user.profile(), 5000).catch(() => null)
+  } catch { return Promise.resolve(null) }
+}
+
+let claimProfile: ReturnType<typeof optionalProfile> | null = null
+async function claimResource(withIdentity = false) {
   if (!selected.value || claiming.value) return
+  if (!localPreview && withIdentity) claimProfile = optionalProfile()
+  const profile = claimProfile || Promise.resolve(null)
   const version = modalVersion
   claiming.value = true
   claimStatus.value = ''
@@ -267,19 +410,31 @@ async function claimResource() {
   const uid = String(creator.value?.uid || '')
   checks.value = null
   try {
-    const eligibility = localPreview
-      ? {followed: true, liked: true, coined: true, favorited: true}
-      : await checkEligibility(resource.bvid, uid)
+    if (localPreview) {
+      const result = await previewRequest<Claim>(`/api/local-preview/videos/${encodeURIComponent(resource.id)}/claim`, anonymousContext())
+      if (version === modalVersion) {
+        claim.value = result
+        void loadRecommendations('claim', resource.id)
+      }
+      return
+    }
+    const eligibility = await checkEligibility(resource.bvid, uid)
     if (version !== modalVersion) return
-    checks.value = eligibility
-    if (!Object.values(eligibility).every(value => value === true)) {
+    const {is_author, ...interactions} = eligibility
+    checks.value = interactions
+    if (!Object.values(interactions).every(value => value === true)) {
       claimStatus.value = '请完成下方缺项，返回页面后重新检测。状态同步可能需要几秒。'
       return
     }
-    const result = localPreview
-      ? await previewRequest<Claim>(`/api/local-preview/videos/${encodeURIComponent(resource.id)}/claim`)
-      : await previewRequest<Claim>(`/api/public/videos/${encodeURIComponent(resource.id)}/claim`, {uid, bvid: resource.bvid, ...eligibility})
-    if (version === modalVersion) claim.value = result
+    track('eligibility_pass', resource.id)
+    const identity = claimIdentity(is_author ? null : await profile, is_author)
+    const recommendation = clickedRecommendation(recommendationClickContext, resource.id)
+    if (version !== modalVersion) return
+    const result = await previewRequest<Claim>(`/api/public/videos/${encodeURIComponent(resource.id)}/claim`, {uid, bvid: resource.bvid, ...interactions, ...anonymousContext(), ...identity, ...recommendation})
+    if (version === modalVersion) {
+      claim.value = result
+      void loadRecommendations('claim', resource.id)
+    }
   } catch (error) {
     if (version === modalVersion) {
       const kind = error && typeof error === 'object' ? (error as {type?: string}).type : ''
@@ -340,12 +495,13 @@ async function copyTaskGuide(task: Task) {
       focused?.focus()
     }
   }
+  if (copied && version === modalVersion && selected.value) track('prompt_copy', selected.value.id)
   if (version === modalVersion) claimStatus.value = copied ? '已复制完整提示词，请粘贴到千问办公电脑端新任务中。' : '复制失败，请检查浏览器剪贴板权限后重试。'
 }
 
 async function downloadAndUnlock(task: Task) {
   if (downloading.value || !selected.value || !claim.value?.two_step_unlock) return
-  if (!localPreview && claim.value.claim_expires_at && claim.value.claim_expires_at * 1000 <= Date.now()) {
+  if (claim.value.claim_expires_at && claim.value.claim_expires_at * 1000 <= Date.now()) {
     claimStatus.value = '领取凭据已到期，请点击重新检测并领取。'
     return
   }
@@ -356,6 +512,7 @@ async function downloadAndUnlock(task: Task) {
     return
   }
   window.open(url, '_blank', 'noopener,noreferrer')
+  track('download_click', selected.value.id)
   const version = modalVersion
   downloading.value = task.id
   claimStatus.value = ''
@@ -374,6 +531,8 @@ async function downloadAndUnlock(task: Task) {
 let previousFocus: HTMLElement | null = null
 
 function openModal(resource: Resource) {
+  claimProfile = null
+  recommendationClickContext = undefined
   modalVersion += 1
   claim.value = null
   checks.value = null
@@ -382,46 +541,65 @@ function openModal(resource: Resource) {
   claiming.value = false
   downloading.value = null
   downloadOS.value = detectedDownloadOS()
-  previousFocus = document.activeElement as HTMLElement | null
+  if (!selected.value) previousFocus = document.activeElement as HTMLElement | null
   selected.value = resource
+  track('claim_open', resource.id)
   void nextTick(() => dialog.value?.focus())
 }
 
 function closeModal() {
+  claimProfile = null
+  recommendationClickContext = undefined
   modalVersion += 1;
   selected.value = null;
   previousFocus?.focus()
 }
 
 function handleDialogKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') closeModal()
-  if (event.key !== 'Tab' || !dialog.value) return
-  const elements = Array.from(dialog.value.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input, select, [tabindex="0"]'))
+  if (event.key === 'Escape') {
+    if (rankingOpen.value) closeRanking()
+    else closeModal()
+  }
+  const activeDialog = rankingOpen.value ? rankingDialog.value : dialog.value
+  if (event.key !== 'Tab' || !activeDialog) return
+  const elements = Array.from(activeDialog.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input, select, [tabindex="0"]'))
   const first = elements[0], last = elements.at(-1)
   if (!first || !last) return
-  if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.value)) {
+  if (event.shiftKey && (document.activeElement === first || document.activeElement === activeDialog)) {
     event.preventDefault();
     last.focus()
-  } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === dialog.value)) {
+  } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === activeDialog)) {
     event.preventDefault();
     first.focus()
   }
 }
 
+function refreshRecommendations() {
+  if (document.visibilityState === 'visible') {
+    if (selected.value && claim.value) void loadRecommendations('claim', selected.value.id)
+  }
+}
 function recheckOnReturn() {
+  refreshRecommendations()
   if (document.visibilityState === 'visible' && selected.value && !claim.value && !claiming.value && checks.value) {
     void claimResource()
   }
 }
+let recommendationRefreshTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
+  recommendationRefreshTimer = setInterval(refreshRecommendations, 60000)
   document.addEventListener('visibilitychange', recheckOnReturn)
   window.addEventListener('focus', recheckOnReturn)
 })
-watch(selected, value => {
-  document.body.style.overflow = value ? 'hidden' : ''
+watch([selected, rankingOpen], ([resource, showRanking]) => {
+  document.body.style.overflow = resource || showRanking ? 'hidden' : ''
 })
 onBeforeUnmount(() => {
+  clearInterval(recommendationRefreshTimer)
   modalVersion += 1
+  rankingVersion += 1
+  recommendationObservers.forEach(observer => observer.disconnect())
+  recommendationObservers.clear()
   document.removeEventListener('visibilitychange', recheckOnReturn)
   window.removeEventListener('focus', recheckOnReturn)
   document.body.style.overflow = ''
@@ -464,6 +642,7 @@ onBeforeUnmount(() => {
     </defs>
   </svg>
 
+  <div v-if="localPreview" role="status" class="preview-notice">本地调试，已跳过三连检测</div>
   <header class="site-header">
     <div class="header-inner">
       <a v-if="creator" class="creator-profile" href="#library" :aria-label="`${creator.name}的资源库`"><img
@@ -472,6 +651,7 @@ onBeforeUnmount(() => {
           class="up-badge">UP 主</span></strong><small>{{ creator.signature }}</small></span></a>
       <span v-else class="creator-profile">作者资源库</span>
       <nav aria-label="主导航"><a class="nav-active" href="#library">资源广场</a></nav>
+      <button v-if="creator" class="button header-ranking" aria-haspopup="dialog" aria-controls="ranking-dialog" :aria-expanded="rankingOpen" @click="openRanking">热门领取榜</button>
       <button v-if="creator" class="button header-follow" @click="goBilibili('space', String(creator.uid))">UP 主主页
         <svg class="icon">
           <use href="#i-arrow"/>
@@ -543,14 +723,14 @@ onBeforeUnmount(() => {
           <h3 class="pp-title">{{ promo.banner_title }}</h3>
           <p class="pp-desc">{{ promo.banner_desc }}</p>
           <div class="pp-acts"><a v-if="safeLink(promo.download_url)" class="pp-btn"
-                                  :href="safeLink(promo.download_url)" target="_blank" rel="noopener noreferrer">
+                                  :href="safeLink(promo.download_url)" target="_blank" rel="noopener noreferrer" @click="trackDownload">
             <svg class="icon">
               <use href="#i-download"/>
             </svg>
             {{ promo.banner_btn }}</a>
             <button v-else class="pp-btn" type="button" disabled>Windows 下载暂不可用</button>
             <a v-if="safeLink(promo.download_url_macos || '')" class="pp-btn"
-               :href="safeLink(promo.download_url_macos || '')" target="_blank" rel="noopener noreferrer">macOS 下载</a>
+               :href="safeLink(promo.download_url_macos || '')" target="_blank" rel="noopener noreferrer" @click="trackDownload">macOS 下载</a>
           </div>
         </div>
       </div>
@@ -564,7 +744,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="pm-acts"><a v-if="safeLink(promo.h5_url) || safeLink(promo.download_url)" class="pm-btn"
                                 :href="safeLink(promo.h5_url) || safeLink(promo.download_url)" target="_blank"
-                                rel="noopener noreferrer">{{ promo.banner_btn }}</a>
+                                rel="noopener noreferrer" @click="trackDownload">{{ promo.banner_btn }}</a>
           <button v-else class="pm-btn" type="button" disabled>暂不可用</button>
         </div>
       </div>
@@ -663,6 +843,20 @@ onBeforeUnmount(() => {
   </main>
 
   <Teleport to="body">
+    <div v-if="rankingOpen" class="modal-backdrop" @click.self="closeRanking">
+      <section id="ranking-dialog" ref="rankingDialog" class="modal ranking-modal" role="dialog" aria-modal="true" aria-labelledby="ranking-title" tabindex="-1" @keydown="handleDialogKey">
+        <button class="icon-button modal-close" aria-label="关闭热门领取榜" @click="closeRanking"><svg class="icon"><use href="#i-close"/></svg></button>
+        <div class="growth-heading"><h2 id="ranking-title">热门领取榜</h2></div>
+        <div class="category-tabs" aria-label="排行榜时间范围">
+          <button v-for="days in [1, 3, 7, 30, 90]" :key="days" :class="{active: rankingDays === days}" :aria-pressed="rankingDays === days" @click="rankingDays = days">近 {{ days }} 天</button>
+        </div>
+        <p v-if="rankingStatus" class="helper" role="status">{{ rankingStatus }} <button class="text-link" @click="loadRanking">重试</button></p>
+        <ol v-else class="ranking-list"><li v-for="(item, index) in ranking.slice(0, 10)" :key="item.video_id">
+          <button :disabled="!resources.some(resource => resource.id === item.video_id)" @click="openRanked(item)"><span class="ranking-number">{{ index + 1 }}</span><strong>{{ item.title }}</strong><span>{{ item.claims }} 人领取</span></button>
+        </li></ol>
+        <p class="helper">按所选时间范围内的领取人数排序，同一访客领取同一视频只计一次。</p>
+      </section>
+    </div>
     <div v-if="selected" class="modal-backdrop" @click.self="closeModal">
       <section ref="dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"
                aria-describedby="modal-description" tabindex="-1" @keydown="handleDialogKey">
@@ -676,7 +870,7 @@ onBeforeUnmount(() => {
                                                                :alt="`${selected.title}封面`"/></span>
           <div><h2 id="modal-title">{{ selected.title }}</h2>
             <p id="modal-description">{{
-                localPreview ? '本地开发默认通过互动检测，领取仍需后台登录及服务端开启预览权限。' : '关注 UP 主，并点赞、投币、收藏当前视频后即可领取。'
+                localPreview ? '本地调试，已跳过三连检测' : '关注 UP 主，并点赞、投币、收藏当前视频后即可领取。'
               }}</p></div>
         </div>
         <div class="go-actions">
@@ -686,8 +880,8 @@ onBeforeUnmount(() => {
             </svg>
             观看视频
           </button>
-          <button v-if="!claim" class="button primary" :disabled="claiming" @click="claimResource">
-            {{ claiming ? '正在检测并领取…' : localPreview ? '本地预览领取' : '检测并领取 / 重新检测' }}
+          <button v-if="!claim" class="button primary" :disabled="claiming" @click="claimResource(true)">
+            {{ claiming ? '正在检测并领取…' : localPreview ? '领取资源' : '检测并领取 / 重新检测' }}
           </button>
         </div>
         <div v-if="!claim && checks" class="prompt-panel">
@@ -700,8 +894,9 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="claimStatus" class="helper" role="status">{{ claimStatus }}</p>
         <template v-if="claim">
-          <div class="success-note" role="status">{{ claim.local_preview ? '本地预览 · 关注与三连已视为完成' : '关注与三连检查已通过，领取成功' }}</div>
-          <button class="button" :disabled="claiming || downloading !== null" @click="claim = null; unlocked = {}; claimResource()">重新检测并领取</button>
+          <div class="success-note" role="status">{{ claim.local_preview ? '本地调试，已跳过三连检测' : '关注与三连检查已通过，领取成功' }}</div>
+          <p class="helper">累计三连 {{ claim.triple_count ?? '暂不可用' }}<span v-if="claim.triple_count !== null"> 次</span> · {{ claim.identity_available ? '身份可用，可累计去重三连' : '身份不可用，本次不关联累计身份' }}</p>
+          <button class="button" :disabled="claiming || downloading !== null" @click="claim = null; unlocked = {}; claimResource(true)">重新检测并领取</button>
           <div class="task-list">
             <article v-for="task in claim.tasks" :key="task.id" class="task-block">
               <h3 class="task-head">{{ task.title }}</h3>
@@ -713,7 +908,7 @@ onBeforeUnmount(() => {
                     <li v-for="link in task.links" :key="link.id"><strong>{{ link.label }}</strong><span
                         v-if="link.code">提取码 {{ link.code }}</span><a v-if="safeLink(link.url)" class="mini-button"
                                                                          :href="safeLink(link.url)" target="_blank"
-                                                                         rel="noopener noreferrer">打开网盘</a><span
+                                                                         rel="noopener noreferrer" @click="track('download_click', selected.id)">打开网盘</a><span
                         v-else>链接无效</span></li>
                   </ul>
                 </div>
@@ -753,6 +948,13 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="!claim.tasks.length" class="helper">该视频暂无可领取任务。</p>
         </template>
+        <section v-if="claim" :key="selected.id" class="growth-panel claim-recommendations" aria-labelledby="claim-recommendations-title">
+          <div class="growth-heading"><h3 id="claim-recommendations-title">为你推荐</h3><button class="button" :disabled="recommendationLoading[recommendationKey('claim', selected.id)]" @click="loadRecommendations('claim', selected.id, true)">{{ recommendationLoading[recommendationKey('claim', selected.id)] ? '加载中…' : '换一批' }}</button></div>
+          <p v-if="recommendationErrors[recommendationKey('claim', selected.id)]" class="helper" role="status">{{ recommendationErrors[recommendationKey('claim', selected.id)] }}</p>
+          <div class="recommendation-grid"><button v-for="item in recommended('claim', selected.id)" :key="`${recommendationBatches[recommendationKey('claim', selected.id)]?.recommendation_token}:${item.id}`" :ref="element => exposeRecommendation(element, 'claim', item, selected?.id)" class="recommendation-card" @click="openRecommended('claim', item, selected.id)"><img v-if="item.cover_url" :src="item.cover_url" alt="" referrerpolicy="no-referrer" loading="lazy"/><strong>{{ item.title }}</strong><span>查看资源 →</span></button></div>
+          <p v-if="!recommendationLoading[recommendationKey('claim', selected.id)] && !recommended('claim', selected.id).length && !recommendationErrors[recommendationKey('claim', selected.id)]" class="helper">暂无其他推荐资源</p>
+          <p class="helper">点击推荐并在 24 小时内领取对应资源，会计入推荐效果。</p>
+        </section>
       </section>
     </div>
   </Teleport>
