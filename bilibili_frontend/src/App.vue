@@ -953,7 +953,6 @@ onBeforeUnmount(() => {
           <p v-if="recommendationErrors[recommendationKey('claim', selected.id)]" class="helper" role="status">{{ recommendationErrors[recommendationKey('claim', selected.id)] }}</p>
           <div class="recommendation-grid"><button v-for="item in recommended('claim', selected.id)" :key="`${recommendationBatches[recommendationKey('claim', selected.id)]?.recommendation_token}:${item.id}`" :ref="element => exposeRecommendation(element, 'claim', item, selected?.id)" class="recommendation-card" @click="openRecommended('claim', item, selected.id)"><img v-if="item.cover_url" :src="item.cover_url" alt="" referrerpolicy="no-referrer" loading="lazy"/><strong>{{ item.title }}</strong><span>查看资源 →</span></button></div>
           <p v-if="!recommendationLoading[recommendationKey('claim', selected.id)] && !recommended('claim', selected.id).length && !recommendationErrors[recommendationKey('claim', selected.id)]" class="helper">暂无其他推荐资源</p>
-          <p class="helper">点击推荐并在 24 小时内领取对应资源，会计入推荐效果。</p>
         </section>
       </section>
     </div>
