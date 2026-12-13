@@ -36,6 +36,8 @@ pnpm-debug.log*
 
 # ---------- 日志与运行产物 ----------
 logs/
+runtime-*.jsonl
+.runtime.lock
 *.log
 *.sqlite3
 *.db

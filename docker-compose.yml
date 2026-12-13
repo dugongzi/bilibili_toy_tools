@@ -7,6 +7,10 @@ services:
     container_name: btt-api
     env_file:
       - .env
+    environment:
+      RUNTIME_LOG_DIR: /app/logs/runtime
+    volumes:
+      - runtime_logs:/app/logs
     ports:
       - "8000:8000"
     depends_on:
@@ -35,3 +39,4 @@ services:
 
 volumes:
   pgdata:
+  runtime_logs:

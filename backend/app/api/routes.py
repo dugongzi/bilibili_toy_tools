@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import secrets
 from contextlib import suppress
 from datetime import timedelta
@@ -19,8 +20,8 @@ from starlette.concurrency import run_in_threadpool
 from app.auth import Actor, Admin, COOKIE, DB, check_password, current_user, hash_password, token_hash
 from app.config import settings
 from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, QwenConfig, Session, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
-from app.schemas import PublicClaim, DownloadClick, CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
-from app.services import bili_service, skill_service, resource_entry_service
+from app.schemas import RuntimeLogConfigInput, PublicClaim, DownloadClick, CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
+from app.services import bili_service, skill_service, resource_entry_service, runtime_logs
 
 router = APIRouter()
 Space = Literal['work', 'benchmark']
@@ -126,6 +127,35 @@ async def logout(request: Request, response: Response, actor: Actor, db: DB):
         session.revoked_at = utcnow()
     await db.commit()
     response.delete_cookie(COOKIE, path='/', secure=settings.session_secure, httponly=True, samesite='lax')
+
+
+@router.get('/api/system/runtime-logs')
+async def runtime_log_entries(actor: Admin,
+                              level: Literal['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'] | None = None,
+                              page: Page = 1, page_size: Size = 50):
+    return await run_in_threadpool(runtime_logs.recent_logs, level, page, page_size)
+
+
+@router.delete('/api/system/runtime-logs')
+async def clear_runtime_log_entries(actor: Admin):
+    deleted_batches = await run_in_threadpool(runtime_logs.clear_logs)
+    return {'deleted_batches': deleted_batches}
+
+
+@router.get('/api/system/runtime-logs/config')
+async def get_runtime_log_config(actor: Admin):
+    try:
+        return await run_in_threadpool(runtime_logs.read_config)
+    except (OSError, ValueError):
+        raise HTTPException(503, '日志配置读取失败，当前按关闭详细采集处理') from None
+
+
+@router.put('/api/system/runtime-logs/config')
+async def update_runtime_log_config(payload: RuntimeLogConfigInput, actor: Admin):
+    try:
+        return await run_in_threadpool(runtime_logs.save_config, payload.detailed_logging)
+    except OSError:
+        raise HTTPException(503, '日志配置保存失败，请重新读取后重试') from None
 
 
 @router.get('/api/users')
@@ -289,6 +319,8 @@ async def sync_creator(space: Space, identity: UUID, version: Annotated[int, Que
                             status, message = 503, '数据库暂不可用，请稍后重试'
                         else:
                             status, message = 500, '同步失败，请稍后重试'
+                        runtime_logs.log_event(logging.ERROR if status >= 500 else logging.WARNING,
+                                               'request_failed', exc, status=status)
                         await report({'stage': 'error', **state, 'status': status, 'message': message})
                     finally:
                         await queue.put(None)

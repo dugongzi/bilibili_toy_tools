@@ -2,7 +2,6 @@ import base64
 import hashlib
 import hmac
 import json
-import logging
 import re
 import secrets
 import time
@@ -38,17 +37,6 @@ def task_digest(task):
         [(link.position, link.label, link.url, link.code) for link in task.links],
     )
     return hashlib.sha256(json.dumps(values, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-
-
-class SkillAccessLogFilter(logging.Filter):
-    def filter(self, record):
-        if isinstance(record.args, tuple) and len(record.args) == 5:
-            client, method, path, version, status = record.args
-            if isinstance(path, str) and path.startswith(('/s/', '/skills/')):
-                record.args = (client, method, '/s/[redacted]', version, status)
-            elif isinstance(path, str) and path.partition('?')[0] == '/api/public/entry':
-                record.args = (client, method, '/api/public/entry?[redacted]', version, status)
-        return True
 
 
 def token_digest(token):

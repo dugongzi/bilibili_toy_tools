@@ -15,6 +15,10 @@ class Input(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
 
 
+class RuntimeLogConfigInput(Input):
+    detailed_logging: bool = Field(strict=True)
+
+
 class QwenConfigInput(Input):
     enabled: bool = False
     banner_enabled: bool = False

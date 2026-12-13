@@ -1,6 +1,6 @@
 import asyncio
+import json
 from datetime import datetime, timezone
-import logging
 import re
 from time import perf_counter
 from urllib.parse import urlsplit
@@ -13,28 +13,95 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
 from app.schemas import CreatorInput, VideoInput
+from app.services import runtime_logs
+from app.services.runtime_logs import bilibili_logger as logger
 
 
-logger = logging.getLogger('uvicorn.error')
+class LoggedYoutubeDL(YoutubeDL):
+    def urlopen(self, request):
+        url = request if isinstance(request, str) else request.url
+        headers = getattr(request, 'headers', {})
+        data = getattr(request, 'data', None)
+        started_at = perf_counter()
+        detailed = runtime_logs.details_enabled()
+        transaction = runtime_logs.http_transaction(
+            getattr(request, 'method', 'POST' if data else 'GET'), url, headers.items() if detailed else (),
+            (runtime_logs.body_data(data or b'') if data is None or isinstance(data, bytes)
+             else runtime_logs.body_data(complete=False, note='不会为日志读取流式请求正文。')) if detailed else None,
+            detailed)
+        try:
+            response = super().urlopen(request)
+        except Exception as exc:
+            response = getattr(exc, 'response', None)
+            if response is not None:
+                transaction['status'] = response.status
+                if detailed:
+                    transaction['response_headers'] = runtime_logs.raw_text(json.dumps(list(response.headers.items()), ensure_ascii=False))
+            runtime_logs.log_http(transaction, started_at, exc, source='app.bilibili')
+            raise
+        transaction['status'] = response.status
+        if detailed:
+            transaction['response_headers'] = runtime_logs.raw_text(json.dumps(list(response.headers.items()), ensure_ascii=False))
+        original_read = response.read
+        original_close = response.close
+        captured = bytearray()
+        observed = 0
+        emitted = False
+        streaming = ('text/event-stream' in response.headers.get('Content-Type', '').lower()
+                     or response.headers.get('Transfer-Encoding', '').lower() == 'chunked')
+
+        def finish(complete=False, exc=None):
+            nonlocal emitted
+            if emitted:
+                return
+            emitted = True
+            if detailed:
+                transaction['response_body'] = runtime_logs.body_data(captured, observed, complete,
+                    '流式响应仅记录元数据，不采集正文。' if streaming else '仅采集 yt-dlp 实际读取的正文。')
+            runtime_logs.log_http(transaction, started_at, exc, source='app.bilibili')
+
+        def read_logged(amt=None):
+            nonlocal observed
+            try:
+                chunk = original_read(amt)
+            except Exception as exc:
+                finish(exc=exc)
+                raise
+            if detailed and not streaming:
+                observed += len(chunk)
+                captured.extend(chunk[:max(0, runtime_logs.BODY_BYTES - len(captured))])
+            if amt is None or amt < 0 or not chunk and amt != 0:
+                finish(complete=not streaming)
+            return chunk
+
+        def close_logged():
+            try:
+                return original_close()
+            finally:
+                finish()
+
+        response.read = read_logged
+        response.close = close_logged
+        if streaming:
+            finish()
+        return response
 
 
 async def fetch_data(path, params):
     started_at = perf_counter()
-    logger.info('B 站请求开始 path=%s params=%s', path, params)
     try:
         async with httpx.AsyncClient(timeout=15, headers={
             'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.bilibili.com/',
         }) as client:
-            response = await client.get(f'https://api.bilibili.com{path}', params=params)
-            logger.info('B 站响应 path=%s HTTP状态=%s 耗时=%.3f秒',
-                        path, response.status_code, perf_counter() - started_at)
+            response = await runtime_logs.upstream_get(client, f'https://api.bilibili.com{path}', params=params)
             response.raise_for_status()
             payload = response.json()
-        logger.info('B 站业务响应 path=%s code=%s message=%s',
-                    path, payload.get('code'), payload.get('message'))
+        if runtime_logs.details_enabled():
+            logger.info('B 站业务响应 path=%s code=%s message=%s',
+                        path, payload.get('code'), payload.get('message'))
+        else:
+            logger.info('B 站业务响应 path=%s code=%s', path, payload.get('code'))
         if payload.get('code') != 0 or not isinstance(payload.get('data'), dict):
-            logger.error('B 站业务失败 path=%s params=%s 响应正文前1000字符=%s',
-                         path, params, response.text[:1000])
             raise HTTPException(502, 'B 站接口拒绝请求或资源不可用，请稍后重试')
         return payload['data']
     except httpx.TimeoutException:
@@ -105,7 +172,7 @@ async def read_latest_videos(uid, creator_id, progress=None, limit=5):
     logger.info('B 站 UP 视频列表获取开始 uid=%s limit=%s', uid, limit)
     try:
         def extract_latest_videos():
-            with YoutubeDL({
+            with LoggedYoutubeDL({
                 'playlistend': limit,
                 'skip_download': True,
                 'extract_flat': True,
@@ -121,6 +188,10 @@ async def read_latest_videos(uid, creator_id, progress=None, limit=5):
                 )
 
         data = await asyncio.to_thread(extract_latest_videos)
+        if runtime_logs.details_enabled():
+            logger.info('B 站 yt-dlp 提取结果 uid=%s data=%s', uid, data)
+        else:
+            logger.info('B 站 yt-dlp 提取完成 uid=%s', uid)
     except DownloadError as exc:
         logger.exception('B 站 UP 视频列表获取失败 uid=%s 耗时=%.3f秒',
                          uid, perf_counter() - started_at)
@@ -169,11 +240,12 @@ async def resolve_video_input(value):
     if parsed.hostname == 'b23.tv' and re.fullmatch(r'/[a-zA-Z0-9]+/?', parsed.path):
         try:
             async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
-                response = await client.get(value)
+                response = await runtime_logs.upstream_get(client, value)
             target = response.headers.get('location', '')
             if response.is_redirect and urlsplit(target).hostname in ('www.bilibili.com', 'bilibili.com', 'm.bilibili.com'):
                 return await resolve_video_input(target)
         except (httpx.HTTPError, ValueError):
+            logger.exception('B 站短链解析失败 url=%s', value)
             raise HTTPException(502, '短链解析失败，请稍后重试') from None
         raise HTTPException(422, '短链未指向有效的 B 站视频')
     match = re.fullmatch(r'/video/(BV[a-zA-Z0-9]{10})/?', parsed.path)

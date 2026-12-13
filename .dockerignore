@@ -27,6 +27,8 @@ bilibili_frontend/
 .env.*
 
 # 无需进镜像的内容
+**/logs/
+**/runtime-*.jsonl
 backend/tests/
 docker-compose.yml
 docker-compose.*.yml
