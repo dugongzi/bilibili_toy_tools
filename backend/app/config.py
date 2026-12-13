@@ -13,7 +13,7 @@ ROOT_DIR = BACKEND_DIR.parent
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(ROOT_DIR / '.env', BACKEND_DIR / '.env'),
-        env_file_encoding='utf-8', extra='ignore',
+        env_file_encoding='utf-8', extra='ignore', hide_input_in_errors=True,
     )
     app_name: str = 'BilibiliToyTools'
     debug: bool = False
@@ -23,6 +23,24 @@ class Settings(BaseSettings):
     skill_public_origin: str = ''
     skill_signing_secret: str = Field(default='', repr=False)
     skill_link_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+    public_frontend_url: str = 'http://localhost:5174'
+
+    @field_validator('public_frontend_url')
+    @classmethod
+    def validate_public_frontend_url(cls, value):
+        from urllib.parse import urlsplit
+
+        value = value.strip().rstrip('/')
+        parsed = urlsplit(value)
+        if (parsed.scheme not in ('http', 'https') or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.query or parsed.fragment or '\\' in value
+                or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value)):
+            raise ValueError('PUBLIC_FRONTEND_URL 必须是 HTTP(S) 地址，不能带凭据、查询或片段')
+        parsed.port
+        if parsed.scheme != 'https' and parsed.hostname not in ('localhost', '127.0.0.1', '::1'):
+            raise ValueError('PUBLIC_FRONTEND_URL 非本机地址必须使用 HTTPS')
+        return value
 
     @field_validator('skill_public_origin')
     @classmethod

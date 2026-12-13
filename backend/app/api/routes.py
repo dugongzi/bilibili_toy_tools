@@ -20,7 +20,7 @@ from app.auth import Actor, Admin, COOKIE, DB, check_password, current_user, has
 from app.config import settings
 from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, QwenConfig, Session, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
 from app.schemas import CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
-from app.services import bili_service, skill_service
+from app.services import bili_service, skill_service, resource_entry_service
 
 router = APIRouter()
 Space = Literal['work', 'benchmark']
@@ -350,7 +350,10 @@ async def public_creator(uid: str, db: DB):
     if len(creators) > 1:
         raise HTTPException(409, '该 UID 对应多个工作区 UP 主')
 
-    creator = creators[0]
+    return await public_creator_data(creators[0], db)
+
+
+async def public_creator_data(creator, db):
     video_rows = (await db.execute(
         select(WorkVideo, VideoTask)
         .join(VideoTask, VideoTask.video_id == WorkVideo.id)
@@ -387,6 +390,32 @@ async def public_creator(uid: str, db: DB):
         },
         'videos': videos,
     }
+
+
+@router.post('/api/work/videos/{video_id}/resource-link')
+async def create_resource_link(video_id: UUID, actor: Actor, db: DB):
+    video = await lookup(db, WorkVideo, video_id, actor)
+    code = await resource_entry_service.create_entry(video, db)
+    await db.commit()
+    return {'url': f'{settings.public_frontend_url}/?entry={code}'}
+
+
+@router.get('/api/public/entry')
+async def public_entry(db: DB, entry: Annotated[str, Query(min_length=16, max_length=16)]):
+    mapping = await resource_entry_service.parse_entry(entry, db)
+    if mapping is None:
+        raise HTTPException(404, '资源链接无效或已失效')
+    video = await db.get(WorkVideo, mapping.video_id)
+    if video is None:
+        raise HTTPException(404, '资源链接对应的视频已失效')
+    creator = await db.scalar(select(WorkCreator).where(
+        WorkCreator.id == video.creator_id, WorkCreator.user_id == video.user_id,
+    ))
+    user = await db.get(User, video.user_id)
+    if creator is None or user is None or not user.enabled:
+        raise HTTPException(404, '资源链接对应的视频或作者已失效')
+    data = await public_creator_data(creator, db)
+    return {**data, 'from_bvid': video.bvid}
 
 
 @router.get('/api/{space}/creators/{identity}')

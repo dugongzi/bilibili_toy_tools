@@ -166,6 +166,12 @@ class SkillLink(Base):
     expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
 
 
+class ResourceEntry(Base):
+    __tablename__ = 'resource_entries'
+    code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_videos.id', ondelete='CASCADE'), unique=True, index=True)
+
+
 class TaskLink(Base):
     __tablename__ = 'task_links'
     __table_args__ = (CheckConstraint('position >= 0'),)

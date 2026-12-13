@@ -45,6 +45,8 @@ class SkillAccessLogFilter(logging.Filter):
             client, method, path, version, status = record.args
             if isinstance(path, str) and path.startswith(('/s/', '/skills/')):
                 record.args = (client, method, '/s/[redacted]', version, status)
+            elif isinstance(path, str) and path.partition('?')[0] == '/api/public/entry':
+                record.args = (client, method, '/api/public/entry?[redacted]', version, status)
         return True
 
 
