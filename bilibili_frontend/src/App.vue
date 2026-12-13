@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {share} from 'bilibili-toy'
 import qwenworkLogo from './assets/qwenwork-logo.png'
 
 type Resource = {
@@ -41,7 +42,7 @@ type Promo = {
   modal_btn: string;
   os_text: string
 }
-type PublicData = { creator: Creator; videos: Resource[]; promo?: Promo }
+type PublicData = { creator: Creator; videos: Resource[]; promo?: Promo; from_bvid?: string }
 type Task = {
   id: string;
   kind: 'qwen_office' | 'cloud_drive';
@@ -66,33 +67,42 @@ type Claim = {
 
 const creator = ref<Creator | null>(null)
 const promo = ref<Promo | null>(null)
+const fromBvid = ref('')
 const resources = ref<Resource[]>([])
 const status = ref('正在加载作者和资源…')
 const search = ref('')
 const category = ref('全部资源')
-const sort = ref('latest')
 const limit = ref(6)
 const categories = computed(() => ['全部资源', ...new Set(resources.value.flatMap(item => item.categories).filter(name => name && name !== '全部资源'))])
-const matches = computed(() => resources.value.filter(item => (category.value === '全部资源' || item.categories.includes(category.value)) && `${item.title} ${item.description} ${item.categories.join(' ')}`.toLowerCase().includes(search.value.trim().toLowerCase())).sort((a, b) => sort.value === 'popular' ? b.views - a.views : String(b.published_at ?? '').localeCompare(String(a.published_at ?? ''))))
+const matches = computed(() => resources.value.filter(item => (category.value === '全部资源' || item.categories.includes(category.value)) && `${item.title} ${item.description} ${item.categories.join(' ')}`.toLowerCase().includes(search.value.trim().toLowerCase())).sort((a, b) => String(b.published_at ?? '').localeCompare(String(a.published_at ?? ''))))
 const visibleResources = computed(() => matches.value.slice(0, limit.value))
 watch([category, search], () => {
   limit.value = 6
 })
 
 onMounted(async () => {
-  const uid = new URLSearchParams(window.location.search).get('uid')
-  if (!uid) {
-    status.value = '缺少 uid 参数，请通过包含 uid 的链接访问。';
+  const parameters = new URLSearchParams(window.location.search)
+  const hasEntry = parameters.has('entry')
+  const entry = parameters.get('entry') || ''
+  const uid = parameters.get('uid')
+  if (hasEntry ? !entry || entry.length > 4096 : !uid) {
+    status.value = hasEntry ? '资源链接无效，请重新获取。' : '缺少入口参数，请通过资源分享链接访问。';
     return
   }
-  if (!/^[1-9]\d*$/.test(uid)) {
+  if (!hasEntry && !/^[1-9]\d*$/.test(uid!)) {
     status.value = 'uid 参数无效，请提供有效的数字 UID。';
     return
   }
   try {
-    const response = await fetch(`/api/public/creators/${encodeURIComponent(uid)}`)
+    const response = await fetch(hasEntry
+      ? `/api/public/entry?entry=${encodeURIComponent(entry)}`
+      : `/api/public/creators/${encodeURIComponent(uid!)}`)
+    if (hasEntry && [400, 422].includes(response.status)) {
+      status.value = '资源链接无效或已失效，请重新获取。';
+      return
+    }
     if (response.status === 404) {
-      status.value = '未找到该作者或公开资源（404）。';
+      status.value = hasEntry ? '资源链接对应的视频或作者已失效（404）。' : '未找到该作者或公开资源（404）。';
       return
     }
     if (response.status === 409) {
@@ -109,6 +119,7 @@ onMounted(async () => {
     creator.value = {...data.creator, avatar_url: secureBilibiliImage(data.creator.avatar_url)}
     resources.value = data.videos.map(video => ({...video, cover_url: secureBilibiliImage(video.cover_url)}))
     promo.value = data.promo || null
+    fromBvid.value = hasEntry ? data.from_bvid || '' : ''
     status.value = ''
   } catch {
     status.value = '加载失败，请检查网络或稍后重试。'
@@ -123,16 +134,11 @@ function formatDuration(value: number | string) {
   return `${hours ? `${hours}:` : ''}${hours ? String(minutes).padStart(2, '0') : minutes}:${String(seconds % 60).padStart(2, '0')}`
 }
 
-type ToyEnv = { navigate?: (options: { type: string; id: string }) => Promise<unknown> }
-
 async function goBilibili(type: 'space' | 'video', id: string) {
-  const toy = (window as unknown as { toy?: ToyEnv }).toy
-  if (toy?.navigate) {
-    try {
-      await toy.navigate({type, id});
-      return
-    } catch { /* 回退到浏览器打开 */
-    }
+  try {
+    await share.navigate({type, id});
+    return
+  } catch { /* 回退到浏览器打开 */
   }
   window.open(type === 'space' ? `https://space.bilibili.com/${encodeURIComponent(id)}` : `https://www.bilibili.com/video/${encodeURIComponent(id)}/`, '_blank', 'noopener,noreferrer')
 }
@@ -463,10 +469,8 @@ onBeforeUnmount(() => {
                     :aria-pressed="category === item" @click="category = item">{{ item }}<span
                 v-if="item === '全部资源'">{{ resources.length }}</span></button>
           </div>
-          <label class="sort-control"><select v-model="sort" aria-label="资源排序">
-            <option value="latest">最新发布</option>
-            <option value="popular">最多播放</option>
-          </select></label></div>
+        </div>
+        <p v-if="fromBvid" class="results-note">本次分享来源 {{ fromBvid }}。链接可转发，来源标记不代表访问者身份。</p>
         <p class="results-note" aria-live="polite">共 {{ matches.length }} 个视频</p>
         <div v-if="visibleResources.length" class="resource-grid">
           <article v-for="(item, index) in visibleResources" :key="item.id" class="resource-card" role="link"
@@ -488,8 +492,6 @@ onBeforeUnmount(() => {
                 <button @click.stop="goBilibili('video', item.bvid)">{{ item.title }}</button>
               </h3>
               <p>{{ item.description }}</p>
-              <div class="card-stats"><span v-if="item.views != null"><svg class="icon"><use
-                  href="#i-play"/></svg>{{ item.views.toLocaleString() }} 播放</span></div>
               <div class="card-actions">
                 <button class="claim-button" @click.stop="openModal(item)">
                   <svg class="icon">

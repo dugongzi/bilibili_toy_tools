@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      bilibili-toy:
+        specifier: 0.2.0
+        version: 0.2.0
       vue:
         specifier: ^3.5.46
         version: 3.5.47(typescript@6.0.3)
@@ -409,6 +412,9 @@ packages:
 
   alien-signals@3.2.1:
     resolution: {integrity: sha512-I8FjmltrfnDFoZedi5CG8DghVYNhzb/Ijluz7tCSJH0xpd0484Kowhbb1XDYOxfJpU1p5wnM2X54dA+IfGyD1g==}
+
+  bilibili-toy@0.2.0:
+    resolution: {integrity: sha512-G2OUpn/D3BahozvYoQs5Cq/M7d/u9i2CaZKRBXPUV1kUgnrJO8LQP4MBUTNlBXs74p3Rzw8tEHiFsjMXvaNQRQ==}
 
   cac@7.1.1:
     resolution: {integrity: sha512-8zc+h51HxpodKsA7L4PpBNd+9qlrfuUcyUDE5a793BJfN4NZgwk7v9NmrY3ptZ+Sk0+ToigxSzkb47AsEgyizw==}
@@ -1156,6 +1162,8 @@ snapshots:
   acorn@8.19.2: {}
 
   alien-signals@3.2.1: {}
+
+  bilibili-toy@0.2.0: {}
 
   cac@7.1.1: {}
 
