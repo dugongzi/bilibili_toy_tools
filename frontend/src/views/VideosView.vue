@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { formatDuration, videoStatistics, displayStat, statLabels, syncProgressText, type SyncProgress } from '../utils/api'
+import { createResourceLink, formatDuration, videoStatistics, displayStat, statLabels, syncProgressText, type SyncProgress } from '../utils/api'
 import { useRoute, useRouter } from 'vue-router'
 import { videoCategories, creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, previewWorkVideo, importWorkVideo, syncWorkLatestVideos, updateWorkVideo, replaceWorkTasks, deleteWorkVideo } from '../utils/demo'
 import type { DemoVideo, ParsedDemoVideo, VideoTask } from '../utils/demo'
@@ -267,6 +267,36 @@ async function toggleVideoMenu(video: DemoVideo, event: MouseEvent) {
   menu.style.left = `${Math.max(8, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`
   menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - menu.offsetHeight - 8))}px`
 }
+async function copyResourceLink(video: DemoVideo) {
+  closeVideoMenu()
+  notice.value = ''
+  await operate(async () => {
+    const { url } = await createResourceLink(video.id)
+    let copied = false
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url)
+        copied = true
+      }
+    } catch { /* 尝试兼容复制方式 */ }
+    if (!copied) {
+      const field = document.createElement('textarea')
+      const focused = document.activeElement as HTMLElement | null
+      field.value = url
+      field.setAttribute('readonly', '')
+      field.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0'
+      document.body.appendChild(field)
+      try {
+        field.focus()
+        field.select()
+        copied = document.execCommand('copy')
+      } catch { copied = false }
+      finally { field.remove(); focused?.focus() }
+    }
+    if (!copied) throw new Error('复制失败，请检查浏览器剪贴板权限后重试。')
+    notice.value = '已复制该视频的加密资源页链接。链接可转发，来源标记不代表访问者身份。'
+  })
+}
 function closeMenuOutside(event: MouseEvent) {
   const target = event.target as Element
   if (!target.closest('[aria-controls="work-video-menu"]') && !videoMenu.value?.contains(target)) closeVideoMenu()
@@ -315,6 +345,7 @@ onBeforeUnmount(() => {
     </fieldset>
     <div id="work-video-menu" ref="videoMenu" popover="manual" class="video-menu" @click="closeVideoMenu">
       <template v-if="menuVideo">
+        <button class="view-button" type="button" :disabled="busy || loading" @click="copyResourceLink(menuVideo)">复制链接</button>
         <button class="view-button" type="button" :disabled="busy || loading" @click="selectedVideo = menuVideo">视频详情与任务</button>
         <button class="view-button" type="button" :disabled="busy || loading" @click="openEditor(menuVideo, 'tasks')">配置任务</button>
         <button class="view-button" type="button" :disabled="busy || loading" @click="openEditor(menuVideo, 'info')">编辑视频</button>

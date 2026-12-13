@@ -32,6 +32,10 @@ export async function request<T>(path: string, method = 'GET', body?: unknown): 
   return response.status === 204 ? undefined as T : response.json()
 }
 
+export function createResourceLink(videoId: string) {
+  return request<{ url: string }>(`/work/videos/${encodeURIComponent(videoId)}/resource-link`, 'POST')
+}
+
 export interface SyncProgress {
   stage: 'start' | 'list_start' | 'list_done' | 'detail_start' | 'detail_done' | 'write' | 'complete' | 'error'
   done: number
