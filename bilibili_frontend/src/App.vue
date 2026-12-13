@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
-import {share} from 'bilibili-toy'
+import {author, share, toy, video} from 'bilibili-toy'
 import qwenworkLogo from './assets/qwenwork-logo.png'
 
 type Resource = {
@@ -58,6 +58,8 @@ type Task = {
 }
 type Claim = {
   local_preview: boolean;
+  claim_token: string;
+  claim_expires_at?: number;
   triple_completed: boolean;
   tasks: Task[];
   download_url: string;
@@ -164,11 +166,95 @@ function detectedDownloadOS(): 'windows' | 'macos' {
 const unlocked = ref<Record<string, Task>>({})
 let modalVersion = 0
 
-async function previewRequest<T>(path: string): Promise<T> {
+const localPreview = import.meta.env.DEV
+const checks = ref<{followed: boolean; liked: boolean; coined: boolean; favorited: boolean} | null>(null)
+const checklist = computed(() => checks.value ? [
+  {label: '关注 UP 主', done: checks.value.followed},
+  {label: '点赞视频', done: checks.value.liked},
+  {label: '投币视频', done: checks.value.coined},
+  {label: '收藏视频', done: checks.value.favorited},
+] : [])
+let sdkLoading: Promise<void> | null = null
+
+function withTimeout<T>(pending: Promise<T>, milliseconds = 10000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('检测或请求超时，请重新检测。')), milliseconds)
+    pending.then(value => {window.clearTimeout(timer); resolve(value)}, error => {window.clearTimeout(timer); reject(error)})
+  })
+}
+
+async function ensureSdk() {
+  if (toy.isAvailable()) return
+  if (!sdkLoading) {
+    const metadataWindow = window as Window & {__TOY_META__?: {toy_id?: number; author_mid?: unknown}}
+    const toyId = Number(import.meta.env.VITE_TOY_ID)
+    if (!metadataWindow.__TOY_META__?.toy_id && Number.isSafeInteger(toyId) && toyId > 0) {
+      metadataWindow.__TOY_META__ = {...metadataWindow.__TOY_META__, toy_id: toyId}
+    }
+    sdkLoading = new Promise<void>((resolve, reject) => {
+      const script = document.createElement('script')
+      script.src = 'https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js'
+      script.async = true
+      const timer = window.setTimeout(() => {
+        script.remove()
+        reject(new Error('SDK 加载超时，请稍后重新检测。'))
+      }, 8000)
+      script.onload = () => {window.clearTimeout(timer); resolve()}
+      script.onerror = () => {window.clearTimeout(timer); script.remove(); reject(new Error('SDK 加载失败，请稍后重试。'))}
+      document.head.appendChild(script)
+    }).catch(error => {sdkLoading = null; throw error})
+  }
+  await withTimeout(sdkLoading)
+  await toy.ready(3000)
+}
+
+function checkStatus(status: string) {
+  const messages: Record<string, string> = {
+    unauthorized: '请先登录 B 站账号，返回后重新检测。',
+    denied: '未获准读取互动状态，请允许后重新检测。',
+    unsupported: '当前 SDK 环境暂不支持领取检测，仍可正常浏览页面。',
+    toy_context_unavailable: '宿主上下文尚未就绪，请稍后重新检测。',
+    author_mismatch: '当前宿主作者与资源作者不匹配，请从对应作者的 Toy 入口领取。',
+  }
+  if (status !== 'ok') throw new Error(messages[status] || '互动状态暂不可用，请稍后重新检测。')
+}
+
+async function checkEligibility(bvid: string, uid: string) {
+  await ensureSdk()
+  const metadata = (window as Window & {__TOY_META__?: {author_mid?: unknown}}).__TOY_META__
+  const configuredUid = String(import.meta.env.VITE_TOY_AUTHOR_UID || '').trim()
+  const hostUid = metadata?.author_mid == null ? '' : String(metadata.author_mid)
+  if ((hostUid && hostUid !== uid) || (configuredUid && configuredUid !== uid)) {
+    throw new Error('当前宿主作者与资源作者不匹配，请从对应作者的 Toy 入口领取。')
+  }
+  if (!hostUid && !/^[1-9]\d*$/.test(configuredUid)) {
+    throw new Error('尚未配置 Toy 作者 UID，无法确认关注检测对应的作者，请联系资源提供者。')
+  }
+  const relation = await withTimeout(author.relation())
+  checkStatus(relation.status)
+  if (!relation.data || typeof relation.data.isFollowing !== 'boolean' || typeof relation.data.isAuthor !== 'boolean') {
+    throw new Error('关注状态字段缺失，请重新检测。')
+  }
+  if (relation.data.isAuthor === true) return {followed: true, liked: true, coined: true, favorited: true}
+  const actions = await withTimeout(video.actions({videos: [{bvid}]}))
+  if (actions.status !== 'partial') checkStatus(actions.status)
+  const item = actions.items?.find(item => item.bvid === bvid)
+  if (!item) throw new Error('未获取到当前视频的互动记录，请重新检测。')
+  checkStatus(item.status)
+  if (typeof item.liked !== 'boolean' || typeof item.favorited !== 'boolean'
+      || typeof item.coinCount !== 'number' || !Number.isFinite(item.coinCount) || item.coinCount < 0) {
+    throw new Error('视频互动状态字段缺失，请重新检测。')
+  }
+  return {followed: relation.data.isFollowing, liked: item.liked, coined: item.coinCount > 0, favorited: item.favorited}
+}
+
+async function previewRequest<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: {'X-Requested-With': 'BilibiliToyTools'}
+    signal: AbortSignal.timeout(15000),
+    headers: {'X-Requested-With': 'BilibiliToyTools', 'Content-Type': 'application/json'},
+    body: body === undefined ? undefined : JSON.stringify(body),
   })
   const data = await response.json()
   if (!response.ok) throw new Error(response.status === 401 ? '请先在同一主机的后台登录，再返回领取。' : data.message || `请求失败（${response.status}）`)
@@ -180,11 +266,30 @@ async function claimResource() {
   const version = modalVersion
   claiming.value = true
   claimStatus.value = ''
+  const resource = selected.value
+  const uid = String(creator.value?.uid || '')
+  checks.value = null
   try {
-    const result = await previewRequest<Claim>(`/api/local-preview/videos/${encodeURIComponent(selected.value.id)}/claim`)
+    const eligibility = localPreview
+      ? {followed: true, liked: true, coined: true, favorited: true}
+      : await checkEligibility(resource.bvid, uid)
+    if (version !== modalVersion) return
+    checks.value = eligibility
+    if (!Object.values(eligibility).every(value => value === true)) {
+      claimStatus.value = '请完成下方缺项，返回页面后重新检测。状态同步可能需要几秒。'
+      return
+    }
+    const result = localPreview
+      ? await previewRequest<Claim>(`/api/local-preview/videos/${encodeURIComponent(resource.id)}/claim`)
+      : await previewRequest<Claim>(`/api/public/videos/${encodeURIComponent(resource.id)}/claim`, {uid, bvid: resource.bvid, ...eligibility})
     if (version === modalVersion) claim.value = result
   } catch (error) {
-    if (version === modalVersion) claimStatus.value = error instanceof Error ? error.message : '领取失败，请稍后重试。'
+    if (version === modalVersion) {
+      const kind = error && typeof error === 'object' ? (error as {type?: string}).type : ''
+      claimStatus.value = kind === 'not_logged_in' ? '请先登录 B 站账号，返回后重新检测。'
+        : kind === 'user_denied' ? '未获准读取互动状态，请允许后重新检测。'
+        : error instanceof Error ? error.message : '领取失败，请稍后重试。'
+    }
   } finally {
     if (version === modalVersion) claiming.value = false
   }
@@ -206,6 +311,11 @@ function taskDetails(task: Task) {
 async function copyTaskGuide(task: Task) {
   const text = taskDetails(task)?.instruction
   if (!text) return
+  const expires = taskDetails(task)?.skill_expires_at
+  if (expires && expires * 1000 <= Date.now()) {
+    claimStatus.value = 'Skill 链接已到期，请重新领取。'
+    return
+  }
   const version = modalVersion
   let copied = false
   try {
@@ -237,7 +347,11 @@ async function copyTaskGuide(task: Task) {
 }
 
 async function downloadAndUnlock(task: Task) {
-  if (downloading.value || !claim.value?.two_step_unlock) return
+  if (downloading.value || !selected.value || !claim.value?.two_step_unlock) return
+  if (!localPreview && claim.value.claim_expires_at && claim.value.claim_expires_at * 1000 <= Date.now()) {
+    claimStatus.value = '领取凭据已到期，请点击重新检测并领取。'
+    return
+  }
   const os = downloadOS.value
   const url = claimDownloadUrl.value
   if (!url) {
@@ -249,7 +363,9 @@ async function downloadAndUnlock(task: Task) {
   downloading.value = task.id
   claimStatus.value = ''
   try {
-    const result = await previewRequest<Task>(`/api/local-preview/tasks/${encodeURIComponent(task.id)}/download-click?os=${os}`)
+    const result = localPreview
+      ? await previewRequest<Task>(`/api/local-preview/tasks/${encodeURIComponent(task.id)}/download-click?os=${os}`)
+      : await previewRequest<Task>(`/api/public/videos/${encodeURIComponent(selected.value!.id)}/tasks/${encodeURIComponent(task.id)}/download-click?os=${os}`, {claim_token: claim.value.claim_token})
     if (version === modalVersion) unlocked.value = {...unlocked.value, [task.id]: result}
   } catch (error) {
     if (version === modalVersion) claimStatus.value = error instanceof Error ? error.message : '提示词获取失败，请重试。'
@@ -263,6 +379,7 @@ let previousFocus: HTMLElement | null = null
 function openModal(resource: Resource) {
   modalVersion += 1
   claim.value = null
+  checks.value = null
   unlocked.value = {}
   claimStatus.value = ''
   claiming.value = false
@@ -294,10 +411,22 @@ function handleDialogKey(event: KeyboardEvent) {
   }
 }
 
+function recheckOnReturn() {
+  if (document.visibilityState === 'visible' && selected.value && !claim.value && !claiming.value && checks.value) {
+    void claimResource()
+  }
+}
+onMounted(() => {
+  document.addEventListener('visibilitychange', recheckOnReturn)
+  window.addEventListener('focus', recheckOnReturn)
+})
 watch(selected, value => {
   document.body.style.overflow = value ? 'hidden' : ''
 })
 onBeforeUnmount(() => {
+  modalVersion += 1
+  document.removeEventListener('visibilitychange', recheckOnReturn)
+  window.removeEventListener('focus', recheckOnReturn)
   document.body.style.overflow = ''
 })
 </script>
@@ -533,7 +662,7 @@ onBeforeUnmount(() => {
         </svg>
       </button>
     </section>
-    <footer class="site-footer"><span>生产环境领取和三连校验暂不可用，本地预览仅向已登录的视频所有者开放</span></footer>
+    <footer class="site-footer"><span>关注 UP 主并完成对应视频的点赞、投币、收藏后领取资源，页面可自由浏览</span></footer>
   </main>
 
   <Teleport to="body">
@@ -550,7 +679,7 @@ onBeforeUnmount(() => {
                                                                :alt="`${selected.title}封面`"/></span>
           <div><h2 id="modal-title">{{ selected.title }}</h2>
             <p id="modal-description">{{
-                claim ? '本地开发预览已自动视为三连完成，仅供当前视频所有者预览。' : '生产环境暂不支持领取。本地开发预览需后台登录并由服务端明确开启。'
+                localPreview ? '本地开发默认通过互动检测，领取仍需后台登录及服务端开启预览权限。' : '关注 UP 主，并点赞、投币、收藏当前视频后即可领取。'
               }}</p></div>
         </div>
         <div class="go-actions">
@@ -561,12 +690,21 @@ onBeforeUnmount(() => {
             观看视频
           </button>
           <button v-if="!claim" class="button primary" :disabled="claiming" @click="claimResource">
-            {{ claiming ? '正在领取…' : '本地预览领取' }}
+            {{ claiming ? '正在检测并领取…' : localPreview ? '本地预览领取' : '检测并领取 / 重新检测' }}
           </button>
+        </div>
+        <div v-if="!claim && checks" class="prompt-panel">
+          <ul><li v-for="item in checklist" :key="item.label">{{ item.label }} · {{ item.done ? '已完成' : '待完成' }}</li></ul>
+          <div class="go-actions">
+            <button v-if="!checks.followed && creator" class="button" @click="goBilibili('space', String(creator.uid))">去关注</button>
+            <button v-if="!checks.liked || !checks.coined || !checks.favorited" class="button" @click="goBilibili('video', selected.bvid)">去三连</button>
+          </div>
+          <p class="helper">完成后返回页面可自动重检，也可点击上方按钮重新检测。</p>
         </div>
         <p v-if="claimStatus" class="helper" role="status">{{ claimStatus }}</p>
         <template v-if="claim">
-          <div class="success-note" role="status">本地预览 · 点赞、投币、收藏已视为完成</div>
+          <div class="success-note" role="status">{{ claim.local_preview ? '本地预览 · 关注与三连已视为完成' : '关注与三连检查已通过，领取成功' }}</div>
+          <button class="button" :disabled="claiming || downloading !== null" @click="claim = null; unlocked = {}; claimResource()">重新检测并领取</button>
           <div class="task-list">
             <article v-for="task in claim.tasks" :key="task.id" class="task-block">
               <h3 class="task-head">{{ task.title }}</h3>
