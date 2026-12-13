@@ -86,25 +86,22 @@ onMounted(async () => {
   const parameters = new URLSearchParams(window.location.search)
   const hasEntry = parameters.has('entry')
   const entry = parameters.get('entry') || ''
-  const uid = parameters.get('uid')
-  if (hasEntry ? !entry || entry.length > 4096 : !uid) {
-    status.value = hasEntry ? '资源链接无效，请重新获取。' : '缺少入口参数，请通过资源分享链接访问。';
+  if (!hasEntry) {
+    status.value = '缺少入口参数，请通过资源分享链接访问。';
     return
   }
-  if (!hasEntry && !/^[1-9]\d*$/.test(uid!)) {
-    status.value = 'uid 参数无效，请提供有效的数字 UID。';
+  if (!/^[A-Za-z0-9_-]{16}$/.test(entry)) {
+    status.value = '资源链接无效，请重新获取。';
     return
   }
   try {
-    const response = await fetch(hasEntry
-      ? `/api/public/entry?entry=${encodeURIComponent(entry)}`
-      : `/api/public/creators/${encodeURIComponent(uid!)}`)
-    if (hasEntry && [400, 422].includes(response.status)) {
+    const response = await fetch(`/api/public/entry?entry=${encodeURIComponent(entry)}`)
+    if ([400, 422].includes(response.status)) {
       status.value = '资源链接无效或已失效，请重新获取。';
       return
     }
     if (response.status === 404) {
-      status.value = hasEntry ? '资源链接对应的视频或作者已失效（404）。' : '未找到该作者或公开资源（404）。';
+      status.value = '资源链接对应的视频或作者已失效（404）。';
       return
     }
     if (response.status === 409) {
@@ -121,7 +118,7 @@ onMounted(async () => {
     creator.value = {...data.creator, avatar_url: secureBilibiliImage(data.creator.avatar_url)}
     resources.value = data.videos.map(video => ({...video, cover_url: secureBilibiliImage(video.cover_url)}))
     promo.value = data.promo || null
-    fromBvid.value = hasEntry ? data.from_bvid || '' : ''
+    fromBvid.value = data.from_bvid || ''
     status.value = ''
   } catch {
     status.value = '加载失败，请检查网络或稍后重试。'

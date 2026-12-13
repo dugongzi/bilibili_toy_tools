@@ -342,17 +342,6 @@ async def write_synced_videos(space, identity, version, request, db, videos):
     return {**result, 'synced_count': len(videos)}
 
 
-@router.get('/api/public/creators/{uid}')
-async def public_creator(uid: str, db: DB):
-    creators = (await db.scalars(select(WorkCreator).where(WorkCreator.uid == uid).limit(2))).all()
-    if not creators:
-        raise HTTPException(404, 'UP 主不存在')
-    if len(creators) > 1:
-        raise HTTPException(409, '该 UID 对应多个工作区 UP 主')
-
-    return await public_creator_data(creators[0], db)
-
-
 async def public_creator_data(creator, db):
     video_rows = (await db.execute(
         select(WorkVideo, VideoTask)
