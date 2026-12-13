@@ -15,6 +15,53 @@ class Input(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
 
 
+class QwenConfigInput(Input):
+    enabled: bool = False
+    banner_enabled: bool = False
+    two_step_unlock: bool = False
+    brand_name: str = Field(default='千问', max_length=200)
+    download_url: str = Field(default='', max_length=2048)
+    download_url_macos: str = Field(default='', max_length=2048)
+    h5_url: str = Field(default='', max_length=2048)
+    official_url: str = Field(default='', max_length=2048)
+    toy_short_url: str = Field(default='', max_length=2048)
+    banner_headline: str = Field(default='千问 AI 办公', max_length=200)
+    banner_title: str = Field(default='让 AI 帮你高效办公', max_length=200)
+    banner_desc: str = Field(default='体验千问，开启智能办公', max_length=2000)
+    banner_tag: str = Field(default='AI 办公', max_length=200)
+    banner_pill1: str = Field(default='智能创作', max_length=200)
+    banner_pill2: str = Field(default='高效办公', max_length=200)
+    banner_foot: str = Field(default='千问助力每一份灵感', max_length=500)
+    banner_btn: str = Field(default='立即体验', max_length=200)
+    modal_title: str = Field(default='体验千问，获取提示词', max_length=200)
+    modal_sub: str = Field(default='点击下载后即可获取提示词', max_length=2000)
+    perk1_top: str = Field(default='智能写作', max_length=200)
+    perk1_bot: str = Field(default='轻松生成优质内容', max_length=500)
+    perk2_top: str = Field(default='高效办公', max_length=200)
+    perk2_bot: str = Field(default='让工作更简单', max_length=500)
+    perk3_top: str = Field(default='灵感助手', max_length=200)
+    perk3_bot: str = Field(default='随时开启创作', max_length=500)
+    modal_btn: str = Field(default='下载并获取提示词', max_length=200)
+    os_text: str = Field(default='请选择适合你设备的版本', max_length=500)
+
+    @field_validator('download_url', 'download_url_macos', 'h5_url', 'official_url', 'toy_short_url')
+    @classmethod
+    def safe_url(cls, value):
+        if not value:
+            return value
+        if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value) or '\\' in value:
+            raise ValueError('链接必须是 HTTP(S) 地址')
+        parsed = urlsplit(value)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+            raise ValueError('链接必须是 HTTP(S) 地址')
+        parsed.port
+        return value
+
+
+class QwenConfigUpdate(QwenConfigInput):
+    version: int = Field(ge=1)
+
+
 class Login(Input):
     email: str = Field(min_length=3, max_length=254, pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
     password: str = Field(min_length=1, max_length=1024)

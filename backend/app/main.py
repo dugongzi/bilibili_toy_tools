@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -12,6 +13,9 @@ from app.api.routes import router
 from app.auth import bootstrap_admin
 from app.config import settings
 from app.db import engine
+from app.services.skill_service import SkillAccessLogFilter
+
+logging.getLogger('uvicorn.access').addFilter(SkillAccessLogFilter())
 
 
 def selector_loop_factory():

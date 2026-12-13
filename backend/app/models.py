@@ -32,6 +32,12 @@ class User(Identity, Base):
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
+class QwenConfig(Versioned, Base):
+    __tablename__ = 'qwen_configs'
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    config: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+
 class Session(Base):
     __tablename__ = 'sessions'
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -148,6 +154,16 @@ class VideoTask(Identity, Versioned, Base):
     description: Mapped[str] = mapped_column(String(4000), default='')
     position: Mapped[int] = mapped_column(default=0)
     links: Mapped[list['TaskLink']] = relationship(cascade='all, delete-orphan', lazy='selectin', order_by='TaskLink.position')
+
+
+class SkillLink(Base):
+    __tablename__ = 'skill_links'
+    __table_args__ = (CheckConstraint('position >= 0'),)
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_videos.id', ondelete='CASCADE'), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+    task_digest: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
 
 
 class TaskLink(Base):

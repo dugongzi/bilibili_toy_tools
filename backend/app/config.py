@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote_plus
 import re
 
@@ -16,6 +17,29 @@ class Settings(BaseSettings):
     )
     app_name: str = 'BilibiliToyTools'
     debug: bool = False
+    app_env: Literal['production', 'local'] = 'production'
+    local_resource_preview: bool = False
+    qwen_office_download_url: str = ''
+    skill_public_origin: str = ''
+    skill_signing_secret: str = Field(default='', repr=False)
+    skill_link_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+
+    @field_validator('skill_public_origin')
+    @classmethod
+    def validate_skill_origin(cls, value):
+        from urllib.parse import urlsplit
+
+        value = value.strip().rstrip('/')
+        if not value:
+            return value
+        parsed = urlsplit(value)
+        if (parsed.scheme not in ('http', 'https') or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.path or parsed.query or parsed.fragment
+                or '\\' in value or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value)):
+            raise ValueError('SKILL_PUBLIC_ORIGIN 必须是 HTTP(S) 服务源地址，不能带路径或凭据')
+        parsed.port
+        return value
     postgres_user: str = 'btt'
     postgres_password: str = 'btt_pass'
     postgres_db: str = 'btt'
@@ -26,7 +50,7 @@ class Settings(BaseSettings):
     admin_password: str = Field(default='', min_length=0, max_length=1024)
     session_secure: bool = False
     session_days: int = Field(default=7, ge=1, le=30)
-    allowed_origins: list[str] = ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:8000', 'http://127.0.0.1:8000']
+    allowed_origins: list[str] = ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:5174', 'http://127.0.0.1:5174', 'http://localhost:8000', 'http://127.0.0.1:8000']
 
     @field_validator('admin_email')
     @classmethod

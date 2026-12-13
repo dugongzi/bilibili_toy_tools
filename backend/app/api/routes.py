@@ -3,13 +3,14 @@ import json
 import secrets
 from contextlib import suppress
 from datetime import timedelta
+from ipaddress import ip_address
 from typing import Annotated, Literal
 from uuid import UUID
 
 from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from app.db import SessionLocal
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -17,9 +18,9 @@ from starlette.concurrency import run_in_threadpool
 
 from app.auth import Actor, Admin, COOKIE, DB, check_password, current_user, hash_password, token_hash
 from app.config import settings
-from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, Session, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
-from app.schemas import CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
-from app.services import bili_service
+from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, QwenConfig, Session, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
+from app.schemas import CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
+from app.services import bili_service, skill_service
 
 router = APIRouter()
 Space = Literal['work', 'benchmark']
@@ -165,6 +166,40 @@ async def update_user(identity: UUID, payload: UserUpdate, actor: Admin, db: DB)
     return await finish(db, row)
 
 
+async def read_qwen_config(db, user_id):
+    row = await db.get(QwenConfig, user_id)
+    defaults = QwenConfigInput().model_dump()
+    defaults['download_url'] = settings.qwen_office_download_url
+    if row is not None:
+        defaults.update({key: value for key, value in row.config.items() if key in defaults and value is not None})
+    return defaults, row.version if row is not None else 1
+
+
+@router.get('/api/work/qwen-config')
+async def get_qwen_config(actor: Actor, db: DB):
+    config, version = await read_qwen_config(db, actor.id)
+    return {**config, 'version': version}
+
+
+@router.put('/api/work/qwen-config')
+async def save_qwen_config(payload: QwenConfigUpdate, actor: Actor, db: DB):
+    await import_lock(db, f'work:qwen-config:{actor.id}')
+    row = await db.scalar(select(QwenConfig).where(QwenConfig.user_id == actor.id).with_for_update())
+    if row is None:
+        if payload.version != 1:
+            raise HTTPException(409, '版本冲突，请重新读取后重试')
+        config, _ = await read_qwen_config(db, actor.id)
+        row = QwenConfig(user_id=actor.id, config=config, version=1)
+        db.add(row)
+    version_check(row, payload.version)
+    row.config = {**row.config, **payload.model_dump(exclude={'version'}, exclude_unset=True)}
+    row.version += 1
+    await db.flush()
+    config, version = await read_qwen_config(db, actor.id)
+    await db.commit()
+    return {**config, 'version': version}
+
+
 @router.get('/api/{space}/creators')
 async def creators(space: Space, actor: Actor, db: DB, page: Page = 1, page_size: Size = 50, created_by: UUID | None = None, category_id: UUID | None = None):
     model = WorkCreator if space == 'work' else BenchmarkCreator
@@ -305,6 +340,53 @@ async def write_synced_videos(space, identity, version, request, db, videos):
     row.version += 1
     result = await finish(db, row)
     return {**result, 'synced_count': len(videos)}
+
+
+@router.get('/api/public/creators/{uid}')
+async def public_creator(uid: str, db: DB):
+    creators = (await db.scalars(select(WorkCreator).where(WorkCreator.uid == uid).limit(2))).all()
+    if not creators:
+        raise HTTPException(404, 'UP 主不存在')
+    if len(creators) > 1:
+        raise HTTPException(409, '该 UID 对应多个工作区 UP 主')
+
+    creator = creators[0]
+    video_rows = (await db.execute(
+        select(WorkVideo, VideoTask)
+        .join(VideoTask, VideoTask.video_id == WorkVideo.id)
+        .where(WorkVideo.creator_id == creator.id, WorkVideo.user_id == creator.user_id)
+        .order_by(WorkVideo.published_at.desc(), WorkVideo.id, VideoTask.position, VideoTask.id)
+    )).all()
+    videos = []
+    by_video_id = {}
+    for video, task in video_rows:
+        key = str(video.id)
+        if key not in by_video_id:
+            item = {
+                'id': key,
+                'bvid': video.bvid,
+                'title': video.title,
+                'description': video.description,
+                'cover_url': video.cover_url,
+                'published_at': video.published_at,
+                'views': video.views,
+                'duration': video.duration,
+                'categories': [category.name for category in video.categories],
+            }
+            by_video_id[key] = item
+            videos.append(item)
+
+    promo, _ = await read_qwen_config(db, creator.user_id)
+    return {
+        'promo': promo,
+        'creator': {
+            'uid': creator.uid,
+            'name': creator.name,
+            'avatar_url': creator.avatar_url,
+            'signature': creator.signature,
+        },
+        'videos': videos,
+    }
 
 
 @router.get('/api/{space}/creators/{identity}')
@@ -528,6 +610,114 @@ async def delete_video(space: Space, identity: UUID, version: Annotated[int, Que
 async def tasks(video_id: UUID, actor: Actor, db: DB, page: Page = 1, page_size: Size = 50):
     await lookup(db, WorkVideo, video_id, actor)
     return await listing(db, select(VideoTask).where(VideoTask.video_id == video_id), page, page_size)
+
+
+def require_local_preview(request):
+    if settings.app_env != 'local' or not settings.local_resource_preview:
+        raise HTTPException(403, '资源领取和三连校验暂不可用，生产环境不开放本地预览')
+    try:
+        local_peer = request.client is not None and ip_address(request.client.host).is_loopback
+    except ValueError:
+        local_peer = False
+    if not local_peer or any(name in request.headers for name in ('forwarded', 'x-forwarded-for', 'x-real-ip')):
+        raise HTTPException(403, '本地预览仅允许本机直接访问')
+    if request.headers.get('origin') not in ('http://localhost:5174', 'http://127.0.0.1:5174'):
+        raise HTTPException(403, '请通过本机 5174 端口的资源页面预览')
+
+
+def preview_download_url(config, os='windows'):
+    url = config['download_url_macos' if os == 'macos' else 'download_url']
+    try:
+        valid = bool(QwenConfigInput.safe_url(url))
+    except ValueError:
+        valid = False
+    if not valid:
+        raise HTTPException(409, '安装包下载地址尚未配置或无效，暂不能获取提示词')
+    return url
+
+
+@router.api_route('/s/{token}', methods=['GET', 'HEAD'], include_in_schema=False)
+async def read_skill(token: str, request: Request, db: DB):
+    headers = skill_service.RESPONSE_HEADERS
+    if settings.app_env != 'local' or not settings.local_resource_preview:
+        return PlainTextResponse('404 Not Found', status_code=404, headers=headers)
+    target = await skill_service.parse_token(token, db)
+    if target is None:
+        return PlainTextResponse('404 Not Found', status_code=404, headers=headers)
+    video_id, position, digest = target
+    rows = (await db.scalars(
+        select(VideoTask).join(WorkVideo).join(User, User.id == WorkVideo.user_id)
+        .where(VideoTask.video_id == video_id, VideoTask.position == position,
+               VideoTask.kind == 'qwen_office', User.enabled.is_(True))
+    )).all()
+    task = next((row for row in rows if skill_service.task_digest(row) == digest), None)
+    if task is None or not task.instruction.strip():
+        return PlainTextResponse('404 Not Found', status_code=404, headers=headers)
+    video = await db.get(WorkVideo, video_id)
+    config, _ = await read_qwen_config(db, video.user_id)
+    if not skill_service.matches_client_headers(request.headers):
+        if ('text/html' in request.headers.get('accept', '').lower()
+                or request.headers.get('sec-fetch-mode', '').lower() == 'navigate'
+                or request.headers.get('sec-fetch-dest', '').lower() == 'document'):
+            return HTMLResponse(
+                '' if request.method == 'HEAD' else skill_service.render_client_guidance(config, html=True),
+                headers=headers,
+            )
+        return PlainTextResponse(
+            '' if request.method == 'HEAD' else skill_service.render_client_guidance(config),
+            media_type='text/markdown', headers=headers,
+        )
+    short_url = config['toy_short_url']
+    try:
+        QwenConfigInput.safe_url(short_url)
+    except ValueError:
+        short_url = ''
+    content = skill_service.render_markdown(task, short_url)
+    return PlainTextResponse('' if request.method == 'HEAD' else content, media_type='text/markdown', headers=headers)
+
+
+@router.post('/api/local-preview/videos/{video_id}/claim')
+async def preview_claim(video_id: UUID, request: Request, actor: Actor, db: DB):
+    require_local_preview(request)
+    video = await lookup(db, WorkVideo, video_id, actor)
+    config, _ = await read_qwen_config(db, video.user_id)
+    rows = (await db.scalars(select(VideoTask).where(VideoTask.video_id == video_id).order_by(VideoTask.position, VideoTask.id))).all()
+    two_step_unlock = config['enabled'] and config['two_step_unlock']
+    items = []
+    for row in rows:
+        if row.kind == 'cloud_drive':
+            items.append(encode(row))
+        elif not two_step_unlock:
+            items.append(skill_service.build_claim(row, db))
+        else:
+            items.append({'id': row.id, 'kind': row.kind, 'title': row.title, 'intro': row.intro})
+    try:
+        download_url = preview_download_url(config) if two_step_unlock else ''
+    except HTTPException:
+        download_url = ''
+    try:
+        download_url_macos = preview_download_url(config, 'macos') if two_step_unlock else ''
+    except HTTPException:
+        download_url_macos = ''
+    await db.commit()
+    return {'local_preview': True, 'triple_completed': True, 'tasks': items, 'download_url': download_url,
+            'download_url_macos': download_url_macos, 'two_step_unlock': two_step_unlock}
+
+
+@router.post('/api/local-preview/tasks/{identity}/download-click')
+async def preview_download_click(identity: UUID, request: Request, actor: Actor, db: DB, os: Literal['windows', 'macos'] = 'windows'):
+    require_local_preview(request)
+    row = await owned_task(db, identity, actor)
+    if row.kind != 'qwen_office':
+        raise HTTPException(422, '该任务无需安装包操作')
+    video = await lookup(db, WorkVideo, row.video_id, actor)
+    config, _ = await read_qwen_config(db, video.user_id)
+    if not (config['enabled'] and config['two_step_unlock']):
+        raise HTTPException(409, '两步解锁未启用，请重新领取以直接获取提示词')
+    preview_download_url(config, os)
+    result = skill_service.build_claim(row, db)
+    await db.commit()
+    return result
 
 
 @router.put('/api/work/videos/{video_id}/tasks')
