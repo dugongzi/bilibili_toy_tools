@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     qwen_office_download_url: str = ''
     skill_public_origin: str = ''
     skill_signing_secret: str = Field(default='', repr=False)
+    analytics_secret: str = Field(default='', repr=False)
     skill_link_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     public_frontend_url: str = 'http://localhost:5174'
 

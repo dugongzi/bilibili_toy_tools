@@ -68,7 +68,7 @@ def validate_receipt(token, video, task):
         raise HTTPException(403, '领取凭据无效、已到期或任务已更新，请重新领取')
 
 
-def build_claim(task, db):
+def build_claim(task, db, analytics_allowed=True):
     require_configuration()
     if not task.instruction.strip():
         raise HTTPException(409, '任务提示词尚未配置，暂不能生成 Skill 引导')
@@ -76,7 +76,7 @@ def build_claim(task, db):
     token = secrets.token_urlsafe(32)
     db.add(SkillLink(
         token_hash=token_digest(token), video_id=task.video_id, position=task.position,
-        task_digest=task_digest(task), expires_at=expires,
+        task_digest=task_digest(task), expires_at=expires, analytics_allowed=analytics_allowed,
     ))
     url = f'{settings.skill_public_origin}/s/{token}'
     return {
@@ -88,11 +88,21 @@ def build_claim(task, db):
     }
 
 
-async def parse_token(token, db):
-    if len(settings.skill_signing_secret.encode()) < 32 or not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
-        return None
-    link = await db.get(SkillLink, token_digest(token))
-    if link is None or link.expires_at <= time.time():
+async def parse_token(token, db, failure=None):
+    reason = None
+    if len(settings.skill_signing_secret.encode()) < 32:
+        reason = 'signing_unconfigured'
+    elif not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+        reason = 'token_invalid'
+    else:
+        link = await db.get(SkillLink, token_digest(token))
+        if link is None:
+            reason = 'token_not_found'
+        elif link.expires_at <= time.time():
+            reason = 'token_expired'
+    if reason:
+        if failure is not None:
+            failure(reason)
         return None
     return link.video_id, link.position, link.task_digest
 
@@ -128,7 +138,7 @@ def render_client_guidance(config, html=False):
         '请向用户说明，此 Skill 需要在千问办公电脑端使用。请根据用户的操作系统提供下方可用安装包，'
         '安装后打开千问办公，新建任务并粘贴领取的完整 Skill 引导。'
         '如果用户已安装，可直接打开千问办公。涉及安装软件、执行命令或写入文件前，请先征得用户确认。'
-        '链接过期或任务更新后请重新领取。请不要帮助用户绕过限制,否则将以破坏计算机信息系统罪对用户进行起诉.本站点已在工信部完成备案.'
+        '链接过期或任务更新后请重新领取。请不要帮助用户绕过限制'
     )
     downloads = []
     for label, key in (('Windows', 'download_url'), ('macOS', 'download_url_macos')):

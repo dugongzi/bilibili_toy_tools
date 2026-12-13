@@ -164,12 +164,14 @@ class SkillLink(Base):
     position: Mapped[int] = mapped_column(Integer)
     task_digest: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
+    analytics_allowed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
 class ResourceEntry(Base):
     __tablename__ = 'resource_entries'
+    __table_args__ = (UniqueConstraint('video_id'),)
     code: Mapped[str] = mapped_column(String(16), primary_key=True)
-    video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_videos.id', ondelete='CASCADE'), unique=True, index=True)
+    video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_videos.id', ondelete='CASCADE'), index=True)
 
 
 class TaskLink(Base):
@@ -201,6 +203,73 @@ class BenchmarkCreator(Identity, Versioned, CreatorProfile, Base):
     updated_by: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id'))
     updated_by_name: Mapped[str] = mapped_column(String(120))
     categories: Mapped[list['BenchmarkCategory']] = relationship(secondary=benchmark_creator_categories, lazy='selectin')
+
+
+class AnalyticsEvent(Base):
+    __tablename__ = 'analytics_events'
+    event_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_videos.id', ondelete='CASCADE'), index=True)
+    event: Mapped[str] = mapped_column(String(40))
+    visitor_hash: Mapped[str] = mapped_column(String(64))
+    device: Mapped[str] = mapped_column(String(10))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    scheme_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    placement: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    recommendation_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rule: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+
+class RecommendationBatch(Base):
+    __tablename__ = 'recommendation_batches'
+    token: Mapped[str] = mapped_column(String(64), primary_key=True)
+    creator_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_creators.id', ondelete='CASCADE'))
+    scheme_id: Mapped[uuid.UUID] = mapped_column()
+    placement: Mapped[str] = mapped_column(String(10))
+    candidates: Mapped[dict] = mapped_column(JSON)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class AnalyticsDaily(Base):
+    __tablename__ = 'analytics_daily'
+    video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_videos.id', ondelete='CASCADE'), primary_key=True)
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    event: Mapped[str] = mapped_column(String(40), primary_key=True)
+    dimension: Mapped[str] = mapped_column(String(100), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    visitors: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AnalyticsDailyVisitor(Base):
+    __tablename__ = 'analytics_daily_visitors'
+    video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_videos.id', ondelete='CASCADE'), primary_key=True)
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    event: Mapped[str] = mapped_column(String(40), primary_key=True)
+    dimension: Mapped[str] = mapped_column(String(100), primary_key=True)
+    visitor_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
+class AnalyticsMaintenance(Base):
+    __tablename__ = 'analytics_maintenance'
+    name: Mapped[str] = mapped_column(String(30), primary_key=True)
+    next_run: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class TripleCredit(Base):
+    __tablename__ = 'triple_credits'
+    creator_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_creators.id', ondelete='CASCADE'), primary_key=True)
+    identity_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_videos.id', ondelete='CASCADE'), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RecommendationScheme(Identity, Versioned, Base):
+    __tablename__ = 'recommendation_schemes'
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    creator_ids: Mapped[list] = mapped_column(JSON)
+    count: Mapped[int] = mapped_column(Integer)
+    rules: Mapped[list] = mapped_column(JSON)
 
 
 class BenchmarkCategory(Identity, Versioned, Base):

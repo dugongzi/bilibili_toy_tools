@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from app.api.routes import router
+from app.api.growth_routes import router as growth_router
 from app.auth import bootstrap_admin
 from app.config import settings
 from app.db import engine
@@ -47,10 +48,11 @@ class HTTPLogMiddleware:
             return await self.app(scope, receive, send)
         request = Request(scope)
         started_at = perf_counter()
-        detailed = await run_in_threadpool(runtime_logs.details_enabled)
+        skill_request = scope['path'].startswith('/s/')
+        detailed = False if skill_request else await run_in_threadpool(runtime_logs.details_enabled)
         detail_token = runtime_logs.detailed_logging.set(detailed)
         transaction = runtime_logs.http_transaction(
-            request.method, request.url,
+            request.method, '/s/[REDACTED]' if skill_request else request.url,
             [(key.decode('latin-1'), value.decode('latin-1')) for key, value in scope['headers']] if detailed else (),
             detailed=detailed)
         scope.setdefault('state', {})['runtime_http'] = transaction
@@ -114,11 +116,27 @@ class HTTPLogMiddleware:
                 known_empty = (observed == 0 and bool(content_lengths)
                     and all(value.strip() == '0' for value in content_lengths)
                     and 'transfer-encoding' not in request.headers)
-                transaction['request_body'] = runtime_logs.body_data(captured, observed, complete or known_empty,
-                    None if complete or known_empty else '仅采集应用实际读取的请求正文，不会为日志主动读取剩余正文。')
+                sensitive_claim = request.url.path.startswith('/api/public/videos/') and request.url.path.endswith('/claim')
+                transaction['request_body'] = runtime_logs.body_data(b'' if sensitive_claim else captured, observed, complete or known_empty,
+                    '领取请求正文含身份字段，不采集。' if sensitive_claim else None if complete or known_empty else '仅采集应用实际读取的请求正文，不会为日志主动读取剩余正文。')
                 transaction['response_body'] = runtime_logs.body_data(response_captured, response_observed,
                     response_complete and response_note is None, response_note)
-            runtime_logs.log_http(transaction, started_at, exc)
+            if skill_request:
+                status = transaction.get('status', 500)
+                reason = getattr(request.state, 'skill_failure', None)
+                skill_exc = getattr(request.state, 'skill_error', None) or exc
+                if skill_exc is not None:
+                    category = 'database_failed' if isinstance(skill_exc, DBAPIError) else 'skill_processing_failed'
+                    reason = f'{category}:{type(skill_exc).__name__}'
+                elif status >= 400:
+                    reason = reason or f'http_{status}'
+                if reason:
+                    try:
+                        await run_in_threadpool(runtime_logs.log_skill_failure, request, status, reason, correlation, skill_exc)
+                    except Exception:
+                        pass
+            else:
+                runtime_logs.log_http(transaction, started_at, exc)
             runtime_logs.request_context.reset(context_token)
             runtime_logs.request_id.reset(token)
             runtime_logs.detailed_logging.reset(detail_token)
@@ -130,6 +148,7 @@ class LoggedFastAPI(FastAPI):
 
 
 app = LoggedFastAPI(title=settings.app_name, debug=False, lifespan=lifespan)
+app.include_router(growth_router)
 app.include_router(router)
 
 
@@ -173,9 +192,13 @@ app.add_middleware(RequestContextMiddleware)
 
 
 def capture_exception(request, exc):
+    if request.url.path.startswith('/s/'):
+        request.state.skill_error = exc
+        return
     transaction = getattr(request.state, 'runtime_http', None)
     if transaction is not None:
-        transaction['exception'] = runtime_logs.exception_details(exc, transaction.get('detailed_logging'))
+        sensitive_claim = request.url.path.startswith('/api/public/videos/') and request.url.path.endswith('/claim')
+        transaction['exception'] = f'{type(exc).__name__}: identity-bearing request details omitted' if sensitive_claim else runtime_logs.exception_details(exc, transaction.get('detailed_logging'))
 
 
 @app.exception_handler(HTTPException)

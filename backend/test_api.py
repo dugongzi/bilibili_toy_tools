@@ -33,6 +33,14 @@ if sys.platform == 'win32':
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
+def mock_latest_videos(upstream):
+    async def read_latest(uid, creator_id, progress=None, limit=5):
+        data = await upstream('/x/space/wbi/arc/search', {'mid': uid})
+        return [await bili_service.read_video(item['bvid'], creator_id, uid)
+                for item in data['list']['vlist'][:limit]]
+    return read_latest
+
+
 class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
@@ -184,7 +192,7 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
         async def upstream(path, params):
             if path.endswith('/card'):
                 return {'card': {'mid': uid, 'name': 'Imported author', 'fans': 123}}
-            return {'bvid': bvid, 'owner': {'mid': uid}, 'title': 'Imported video',
+            return {'bvid': bvid, 'pic': '', 'duration': 10, 'owner': {'mid': uid, 'name': 'Imported author'}, 'title': 'Imported video',
                     'tname': 'Tech', 'stat': {'view': 5, 'like': 2}, 'pubdate': 1797033600}
         before_creators = (await self.client.get('/api/work/creators')).json()['total']
         before_videos = (await self.client.get('/api/work/videos')).json()['total']
@@ -224,7 +232,7 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
                 def executed_sql(connection, cursor, statement, parameters, context, executemany):
                     sql_text = statement.upper()
                     if 'FOR UPDATE' in sql_text or 'PG_ADVISORY_XACT_LOCK' in sql_text:
-                        self.assertEqual(events[:4], ['version_checked', 'profile', 'videos', 'video_detail'])
+                        self.assertEqual(events[:3], ['version_checked', 'videos', 'video_detail'])
                         events.append('lock')
                     if sql_text.startswith(('INSERT ', 'UPDATE ', 'DELETE ')):
                         self.assertIn('lock', events)
@@ -242,23 +250,24 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
                         events.append('videos')
                         return {'list': {'vlist': [{'bvid': bvid}]}}
                     events.append('video_detail')
-                    return {'owner': {'mid': creator['uid']}, 'bvid': bvid, 'title': 'Synced video',
+                    return {'pic': '', 'duration': 10, 'owner': {'mid': creator['uid'], 'name': 'Synced profile'}, 'bvid': bvid, 'title': 'Synced video',
                             'tname': 'Tech', 'stat': {'view': 456, 'like': 78}, 'pubdate': 1700000000}
 
                 event.listen(self.engine.sync_engine, 'before_cursor_execute', executed_sql)
                 try:
                     with patch.object(routes, 'lookup', side_effect=tracked_lookup), \
                             patch.object(routes, 'version_check', side_effect=checked_version), \
-                            patch.object(bili_service, 'fetch_data', side_effect=upstream):
+                            patch.object(bili_service, 'fetch_data', side_effect=upstream), \
+                            patch.object(bili_service, 'read_latest_videos', side_effect=mock_latest_videos(upstream)):
                         response = await self.client.post(f"/api/{space}/creators/{creator['id']}/sync",
                                                           params={'version': creator['version']})
                     self.assertEqual(response.status_code, 200, response.text)
                     self.assertIn('write', events)
                     self.assertEqual(response.json()['version'], creator['version'] + 1)
-                    self.assertEqual(response.json()['name'], 'Synced profile')
+                    self.assertEqual(response.json()['name'], creator['name'])
                 finally:
                     event.remove(self.engine.sync_engine, 'before_cursor_execute', executed_sql)
-                saved = (await self.client.get(f'/api/{space}/videos', params={'creator_id': creator['id']})).json()
+                saved = (await self.client.get(f'/api/{space}/videos', params={'creator_id': creator['id'], 'uid': creator['uid']})).json()
                 self.assertEqual([video['bvid'] for video in saved['items']], [bvid])
 
     async def test_sync_rechecks_authentication_after_upstream_wait(self):
@@ -290,10 +299,11 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
                                 else:
                                     await session.delete(stored)
                             return {'list': {'vlist': [{'bvid': bvid}]}}
-                        return {'owner': {'mid': creator['uid']}, 'bvid': bvid, 'title': 'Rejected video',
+                        return {'pic': '', 'duration': 10, 'owner': {'mid': creator['uid'], 'name': 'Rejected profile'}, 'bvid': bvid, 'title': 'Rejected video',
                                 'tname': 'Tech', 'stat': {'view': 1, 'like': 1}, 'pubdate': 1700000000}
 
-                    with patch.object(bili_service, 'fetch_data', side_effect=upstream):
+                    with patch.object(bili_service, 'fetch_data', side_effect=upstream), \
+                            patch.object(bili_service, 'read_latest_videos', side_effect=mock_latest_videos(upstream)):
                         response = await self.client.post(f"/api/{space}/creators/{creator['id']}/sync",
                                                           params={'version': creator['version']})
                     self.assertEqual(response.status_code, 401, response.text)
@@ -314,18 +324,17 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
                 bvid = 'BV' + uuid4().hex[:10]
 
                 async def change_version(path, params):
-                    if path.endswith('/card'):
+                    if path.endswith('/search'):
                         async with self.factory.begin() as session:
                             model = WorkCreator if space == 'work' else BenchmarkCreator
                             target = await session.get(model, UUID(creator['id']))
                             target.version += 1
-                        return {'card': {'mid': creator['uid'], 'name': 'Changed upstream', 'fans': 999}}
-                    if path.endswith('/search'):
                         return {'list': {'vlist': [{'bvid': bvid}]}}
-                    return {'owner': {'mid': creator['uid']}, 'bvid': bvid, 'title': 'Rejected video',
+                    return {'pic': '', 'duration': 10, 'owner': {'mid': creator['uid'], 'name': 'Rejected profile'}, 'bvid': bvid, 'title': 'Rejected video',
                             'tname': 'Tech', 'stat': {'view': 1, 'like': 1}, 'pubdate': 1700000000}
 
-                with patch.object(bili_service, 'fetch_data', side_effect=change_version):
+                with patch.object(bili_service, 'fetch_data', side_effect=change_version), \
+                        patch.object(bili_service, 'read_latest_videos', side_effect=mock_latest_videos(change_version)):
                     response = await self.client.post(f"/api/{space}/creators/{creator['id']}/sync",
                                                       params={'version': original_version})
                 self.assertEqual(response.status_code, 409, response.text)
@@ -333,7 +342,7 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(after['name'], creator['name'])
                 self.assertEqual(after['followers'], creator['followers'])
                 self.assertEqual(after['version'], original_version + 1)
-                videos = (await self.client.get(f'/api/{space}/videos', params={'creator_id': creator['id']})).json()
+                videos = (await self.client.get(f'/api/{space}/videos', params={'creator_id': creator['id'], 'uid': creator['uid']})).json()
                 self.assertEqual(videos['total'], 0)
 
     async def test_bili_import_sync_shared_identity_and_failure_rollback(self):
@@ -345,10 +354,11 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
                 return {'card': {'mid': uid, 'name': 'Real profile', 'fans': 123}}
             if path.endswith('/search'):
                 return {'list': {'vlist': [{'bvid': bvid}]}}
-            return {'owner': {'mid': uid}, 'bvid': bvid, 'title': 'Real video', 'tname': '科技',
+            return {'pic': '', 'duration': 10, 'owner': {'mid': uid, 'name': 'Real profile'}, 'bvid': bvid, 'title': 'Real video', 'tname': '科技',
                     'stat': {'view': 456, 'like': 78}, 'pubdate': 1700000000}
 
-        with patch.object(bili_service, 'fetch_data', side_effect=upstream):
+        with patch.object(bili_service, 'fetch_data', side_effect=upstream), \
+                patch.object(bili_service, 'read_latest_videos', side_effect=mock_latest_videos(upstream)):
             response = await self.client.post('/api/benchmark/creators/import', json={'uid': '000' + uid})
             self.assertEqual(response.status_code, 200, response.text)
             creator = response.json()
@@ -622,7 +632,8 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
         creator = await self.create_creator(category_ids=[category['id']])
         video = await self.create_video(creator)
         response = await self.client.delete(f"/api/benchmark/categories/{category['id']}", params={'version': 1})
-        self.assertEqual(response.status_code, 204, response.text)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {'affected_count': 1, 'affected_creators': 1})
         row = await self.client.get(f"/api/benchmark/creators/{creator['id']}")
         self.assertEqual(row.json()['category_ids'], [])
         self.assertEqual((await self.client.get(f"/api/benchmark/videos/{video['id']}")).status_code, 200)

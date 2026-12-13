@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Name = Annotated[str, Field(min_length=1, max_length=200)]
 Count = Annotated[int, Field(ge=0, le=2147483647)]
@@ -256,7 +256,22 @@ class TaskUpdate(TaskInput):
     version: int = Field(ge=1)
 
 
+class DebugClaim(Input):
+    visitor_id: UUID | None = None
+    event_id: UUID | None = None
+    device: Literal['pc', 'mobile'] = 'pc'
+
+
 class PublicClaim(Input):
+    recommendation_token: str | None = Field(default=None, max_length=4096)
+    scheme_id: UUID | None = None
+    placement: Literal['library', 'claim'] | None = None
+    recommendation_click_id: UUID | None = None
+    visitor_id: UUID | None = None
+    event_id: UUID | None = None
+    device: Literal['pc', 'mobile'] = 'pc'
+    toy_open_id: str | None = Field(default=None, max_length=256)
+    is_author: bool = False
     uid: str = Field(pattern=r'^[1-9][0-9]{0,31}$')
     bvid: str = Field(pattern=r'^BV[a-zA-Z0-9]{10}$')
     followed: Literal[True]
@@ -267,6 +282,60 @@ class PublicClaim(Input):
 
 class DownloadClick(Input):
     claim_token: str = Field(min_length=1, max_length=20000)
+
+
+class PublicEvent(Input):
+    event: Literal['page_view', 'claim_open', 'eligibility_pass', 'download_click', 'prompt_copy', 'recommendation_impression', 'recommendation_click']
+    visitor_id: UUID
+    event_id: UUID
+    device: Literal['pc', 'mobile']
+    scheme_id: UUID | None = None
+    placement: Literal['library', 'claim'] | None = None
+    recommendation_token: str | None = Field(default=None, max_length=4096)
+
+
+class RecommendationItem(Input):
+    video_id: UUID
+    weight: int = Field(ge=1, le=100, strict=True)
+
+
+class RecommendationRule(Input):
+    kind: Literal['latest', 'hot', 'selected']
+    probability: int = Field(ge=0, le=100, strict=True)
+    limit: int = Field(ge=1, le=100, strict=True)
+    days: Literal[1, 3, 7, 30, 90]
+    items: list[RecommendationItem] = Field(default_factory=list, max_length=100)
+
+
+class RecommendationInput(Input):
+    name: Name
+    enabled: bool
+    creator_ids: list[UUID] = Field(min_length=1, max_length=100)
+    count: int = Field(ge=1, le=6, strict=True)
+    rules: list[RecommendationRule] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode='after')
+    def valid_probabilities(self):
+        if sum(rule.probability for rule in self.rules) != 100:
+            raise ValueError('规则概率之和必须为100')
+        if len(set(self.creator_ids)) != len(self.creator_ids):
+            raise ValueError('作者不可重复')
+        for rule in self.rules:
+            if len({item.video_id for item in rule.items}) != len(rule.items):
+                raise ValueError('指定视频不可重复')
+        return self
+
+
+class RecommendationUpdate(RecommendationInput):
+    version: int = Field(ge=1)
+
+
+class BatchPreview(Input):
+    text: str = Field(max_length=30000)
+
+
+class BatchImport(Input):
+    bvids: list[Annotated[str, Field(pattern=r'^BV[a-zA-Z0-9]{10}$')]] = Field(max_length=100)
 
 
 class TaskCollection(Input):

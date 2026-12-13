@@ -122,6 +122,14 @@ def _batches(directory):
     return [item[2] for item in sorted(batches, reverse=True)]
 
 
+def _log_files(directory):
+    files = _batches(directory) if directory.exists() else []
+    skill_directory = directory / 'skill错误访问'
+    if skill_directory.is_dir() and not skill_directory.is_symlink():
+        files.extend(_batches(skill_directory))
+    return sorted(files, key=lambda path: path.name, reverse=True)
+
+
 def clear_logs():
     global _batch, _batch_pid
     directory = _directory()
@@ -130,15 +138,26 @@ def clear_logs():
             batches = _batches(directory)
             for path in batches:
                 path.unlink()
-            if _batch in batches:
-                _batch = None
-                _batch_pid = None
+            skill_directory = directory / 'skill错误访问'
+            if skill_directory.is_dir() and not skill_directory.is_symlink():
+                with _disk_lock(skill_directory):
+                    skill_batches = _batches(skill_directory)
+                    for path in skill_batches:
+                        path.unlink()
+                    batches.extend(skill_batches)
+            _category_batches.clear()
+            _batch = None
+            _batch_pid = None
     return len(batches)
 
 
-def _append(entry):
+_category_batches = {}
+
+
+def _append(entry, directory=None):
     global _batch, _batch_pid
-    directory = _directory()
+    directory = _directory() if directory is None else directory
+    _batch, _batch_pid = _category_batches.get(directory, (None, None))
     payload = (json.dumps(entry, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
     with _disk_lock(directory):
         if (_batch_pid != os.getpid() or _batch is None or not _batch.exists()
@@ -148,6 +167,7 @@ def _append(entry):
             _batch_pid = os.getpid()
             with _batch.open('xb'):
                 pass
+        _category_batches[directory] = (_batch, _batch_pid)
         if _batch.is_symlink():
             raise OSError('Invalid log batch')
         with _batch.open('ab') as handle:
@@ -156,8 +176,63 @@ def _append(entry):
             path.unlink()
 
 
+def skill_headers(headers):
+    patterns = {
+        'traceparent': r'00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}',
+        'b3': r'(?:[0-9a-f]{16}|[0-9a-f]{32})-[0-9a-f]{16}(?:-[01d](?:-[0-9a-f]{16})?)?',
+        'x-b3-traceid': r'(?:[0-9a-f]{16}|[0-9a-f]{32})',
+        'x-b3-spanid': r'[0-9a-f]{16}',
+        'sec-fetch-mode': r'(?:navigate|cors|no-cors|same-origin|websocket)',
+        'sec-fetch-dest': r'(?:document|empty|iframe|script|fetch)',
+    }
+    result = {}
+    for name, pattern in patterns.items():
+        value = headers.get(name)
+        if value is not None:
+            value = value.strip().lower()
+            result[name] = value if re.fullmatch(pattern, value) else '[INVALID]'
+    result['accept_html'] = 'text/html' in headers.get('accept', '').lower()
+    return result
+
+
+def log_skill_failure(request, status, reason, correlation, exc=None):
+    global _storage_available
+    try:
+        scope = request.scope
+        path = scope.get('raw_path', scope['path'].encode('utf-8')).decode('latin-1')
+        query = scope.get('query_string', b'').decode('latin-1')
+        headers = [(key.decode('latin-1'), value.decode('latin-1')) for key, value in scope['headers']]
+        transaction = {
+            'method': request.method, 'path': path, 'query': query,
+            'url': path + ('?' + query if query else ''), 'status': status,
+            'detailed_logging': True, 'request_headers': json.dumps(headers, ensure_ascii=False),
+        }
+        if exc is not None:
+            transaction['exception'] = ''.join(traceback.TracebackException.from_exception(exc, capture_locals=False).format())
+        entry = {
+            'id': f'{os.getpid()}-{uuid4().hex}',
+            'time': datetime.now(timezone.utc).isoformat(),
+            'level': 'ERROR' if status >= 500 or exc is not None else 'WARNING',
+            'logger': 'app.runtime', 'message': 'Skill 错误访问',
+            'details': f'reason={reason}', 'reason': reason, 'request_id': correlation,
+            'client_ip': request.client.host if request.client else None, 'http': transaction,
+        }
+        with _lock:
+            directory = _directory() / 'skill错误访问'
+            if directory.is_symlink():
+                raise OSError('Invalid skill log directory')
+            _append(entry, directory)
+            _storage_available = True
+    except Exception:
+        _storage_available = False
+
+
+def redact_identity(text):
+    return re.sub(r'(?i)([\"\'](?:toy_open_id|toyOpenId)[\"\']\s*:\s*)[\"\'](?:\\.|[^\"\'\\])*[\"\']', r'\1"[REDACTED]"', text)
+
+
 def raw_text(value, limit=DETAIL_CHARS):
-    text = value if isinstance(value, str) else str(value)
+    text = redact_identity(value if isinstance(value, str) else str(value))
     marker = f'\n[TRUNCATED original_chars={len(text)} limit_chars={limit}]'
     return text if len(text) <= limit else text[:limit - len(marker)] + marker
 
@@ -186,6 +261,9 @@ def body_data(content=b'', total=None, complete=True, note=None):
     except UnicodeDecodeError:
         text = base64.b64encode(prefix).decode('ascii')
         encoding = 'base64'
+    text = redact_identity(text)
+    if re.search(r'(?i)toy_?open_?id', text) and (not complete or encoding != 'utf-8'):
+        text = '[REDACTED incomplete identity body]'
     return {'text': text, 'encoding': encoding, 'observed_bytes': total,
             'captured_bytes': len(prefix), 'limit_bytes': BODY_BYTES,
             'complete': complete, 'truncated': total > len(prefix) and len(prefix) == BODY_BYTES, 'note': note}
@@ -210,6 +288,9 @@ def log_http(transaction, started_at, exc=None, source='app.runtime'):
 
 
 def exception_details(exc, detailed=None):
+    context = request_context.get()
+    if context and context[0].url.path.startswith('/api/public/videos/') and context[0].url.path.endswith('/claim'):
+        return f'{type(exc).__name__}: identity-bearing request details omitted'
     if not (details_enabled() if detailed is None else detailed):
         return f'{type(exc).__name__}: exception details omitted'
     trace = traceback.TracebackException.from_exception(exc, capture_locals=False)
@@ -356,7 +437,7 @@ def recent_logs(level=None, page=1, page_size=50):
     files = []
     try:
         directory = _directory()
-        files = _batches(directory) if directory.exists() else []
+        files = _log_files(directory)
         for path in files:
             if scanned >= SCAN_BYTES:
                 truncated = True
