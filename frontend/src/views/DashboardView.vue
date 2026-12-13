@@ -1,10 +1,34 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import type { EChartsOption } from 'echarts'
+import AnalyticsChart from '../components/AnalyticsChart.vue'
 import { RouterLink } from 'vue-router'
+import { request } from '../utils/api'
+import { analyticsTrend, type Analytics } from '../utils/growth'
 import { creators, videos, loading, loadError, refreshWorkData } from '../utils/demo'
 
-onMounted(() => { void refreshWorkData() })
+onMounted(() => { void refreshWorkData(); void loadAnalytics() })
 const format = new Intl.NumberFormat('zh-CN').format
+const analytics = ref<Analytics | null>(null)
+const analyticsError = ref('')
+async function loadAnalytics() {
+  analyticsError.value = ''
+  try { analytics.value = await request<Analytics>('/work/analytics?days=7') }
+  catch { analyticsError.value = '增长统计暂不可用。' }
+}
+const growthTrend = computed(() => analytics.value ? analyticsTrend(analytics.value, 7) : [])
+const growthOption = computed<EChartsOption>(() => ({
+  color: ['#e96792', '#28a6b8'],
+  tooltip: { trigger: 'axis', confine: true, borderColor: '#e7eaf0', textStyle: { color: '#39465a', fontSize: 12 }, extraCssText: 'border-radius:10px;box-shadow:0 8px 30px #18243b12;' },
+  legend: { data: ['访问次数', '领取次数'], bottom: 0, icon: 'roundRect', itemWidth: 14, itemHeight: 4, textStyle: { color: '#7b8597', fontSize: 11 } },
+  grid: { left: 10, right: 14, top: 24, bottom: 40, containLabel: true },
+  xAxis: { type: 'category', data: growthTrend.value.map(row => row.date.slice(5)), boundaryGap: false, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: '#8992a3', fontSize: 11 } },
+  yAxis: { type: 'value', minInterval: 1, axisLabel: { color: '#8992a3', fontSize: 11 }, splitLine: { lineStyle: { color: '#edf0f4', type: 'dashed' } } },
+  series: [
+    { name: '访问次数', type: 'line', smooth: .25, showSymbol: false, lineStyle: { width: 2.5 }, data: growthTrend.value.map(row => row.views), areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: '#e9679226' }, { offset: 1, color: '#e9679200' }] } } },
+    { name: '领取次数', type: 'line', smooth: .25, showSymbol: false, lineStyle: { width: 2.5 }, data: growthTrend.value.map(row => row.claims) },
+  ],
+}))
 
 const metrics = computed(() => [
   { label: 'UP 主数量', value: creators.value.length, unit: '位' },
@@ -48,7 +72,7 @@ const shortcuts = [
   <div class="dashboard">
     <header>
       <h1>数据概览</h1>
-      <button :disabled="loading" @click="refreshWorkData">刷新数据</button>
+      <button :disabled="loading" @click="refreshWorkData(); loadAnalytics()">刷新数据</button>
       <span v-if="loading" role="status">正在加载…</span>
       <p v-if="loadError" role="alert">{{ loadError }}</p>
     </header>
@@ -62,15 +86,19 @@ const shortcuts = [
     </section>
 
     <div class="panels">
-      <section class="card">
+      <section class="card growth-card">
         <header>
-          <h2>近 7 日趋势</h2>
-          <div class="legend">
-            <span>浏览</span>
-            <span>领取</span>
-          </div>
+          <div><span class="growth-eyebrow">资源领取表现</span><h2>近 7 日增长趋势</h2></div>
+          <RouterLink class="analytics-link" to="/analytics">进入分析工作台 →</RouterLink>
         </header>
-        <p class="chart">服务端暂未提供每日浏览和领取指标，暂无趋势数据。</p>
+        <p v-if="analyticsError" role="status">{{ analyticsError }} <button @click="loadAnalytics">重试</button></p>
+        <template v-else-if="analytics">
+          <div class="growth-metrics"><div><span>访问访客 <small>UV</small></span><strong>{{ analytics.identity_available ? format(analytics.totals.page_view.visitors) : '—' }}</strong><small>{{ format(analytics.totals.page_view.count) }} 次访问</small></div><div><span>领取访客 <small>UV</small></span><strong>{{ analytics.identity_available ? format(analytics.totals.claim_success.visitors) : '—' }}</strong><small>{{ format(analytics.totals.claim_success.count) }} 次成功领取</small></div><div><span>领取转化率</span><strong>{{ analytics.totals.page_view.count ? (analytics.totals.claim_success.count / analytics.totals.page_view.count * 100).toFixed(2) + '%' : '—' }}</strong><small>领取次数 / 访问次数</small></div></div>
+          <AnalyticsChart v-if="growthTrend.some(row => row.views || row.claims)" :option="growthOption" :height="280" label="近七日每日访问次数与领取次数趋势图" />
+          <div v-else class="growth-empty"><strong>近 7 日暂无访问或领取</strong><p>资源开始产生访问后，趋势将在这里展示。</p></div>
+          <p class="growth-note">北京时间 · 每日事件次数，包含重复访问和操作</p>
+        </template>
+        <p v-else role="status">正在加载增长统计…</p>
       </section>
 
       <nav class="card" aria-label="快捷入口">
@@ -207,15 +235,17 @@ a:hover {
 
 .metrics {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .panels {
   grid-template-columns: minmax(0, 1.9fr) minmax(290px, 1fr);
+  align-items: start;
 }
 
 .card {
   min-width: 0;
-  padding: 22px;
+  padding: 18px;
   background: white;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -265,6 +295,23 @@ time {
   gap: 16px;
   font-size: 12px;
 }
+
+.growth-card { min-width: 0; padding: 24px; border-color: #e7eaf0; }
+.growth-eyebrow { display: block; color: #8992a3; font-size: 10px; margin-bottom: 5px; }
+.analytics-link { border: 1px solid #f2d8e2; border-radius: 6px; padding: 7px 10px; font-size: 11px; background: #fff8fa; }
+.growth-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 22px 0 8px; padding-block: 18px; border-block: 1px solid #edf0f4; }
+.growth-metrics > div { display: grid; gap: 7px; padding-inline: 18px; min-width: 0; }
+.growth-metrics > div:first-child { padding-left: 0; }
+.growth-metrics > div + div { border-left: 1px solid #edf0f4; }
+.growth-metrics span { color: #7b8597; font-size: 11px; }
+.growth-metrics strong { color: #293345; font-size: 26px; font-weight: 650; line-height: 1.2; overflow-wrap: anywhere; letter-spacing: -.7px; }
+.growth-metrics > div > small { font-size: 10px; }
+.growth-note { border-top: 1px solid #edf0f4; padding-top: 12px; margin-bottom: 0; color: #8992a3; font-size: 10px; }
+.growth-empty { min-height: 280px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: #7b8597; font-size: 12px; }
+.growth-empty p { font-size: 11px; }
+@media (max-width: 1200px) { .growth-card { padding: 20px; } .growth-metrics > div { padding-inline: 12px; } .growth-metrics strong { font-size: 23px; } }
+@media (max-width: 900px) { .growth-metrics { margin-top: 18px; } }
+@media (max-width: 640px) { .growth-card { padding: 16px; } .growth-metrics strong { font-size: 22px; } .growth-metrics > div { padding-inline: 9px; } .growth-metrics > div > small { font-size: 9px; } .analytics-link { padding: 6px 8px; } }
 
 .chart {
   display: flex;

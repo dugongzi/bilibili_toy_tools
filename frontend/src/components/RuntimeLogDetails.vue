@@ -14,10 +14,14 @@ interface HTTPTransaction {
 export interface RuntimeLog { id: string; time: string; level: string; logger: string; message: string; request_id: string | null; details?: string | null; http?: HTTPTransaction | null }
 
 const props = defineProps<{ entry: RuntimeLog }>()
-const activeTab = ref<'request' | 'response'>('response')
+const isSkillFailure = computed(() => props.entry.message === 'Skill 错误访问')
+const activeTab = ref<'request' | 'response'>(isSkillFailure.value ? 'request' : 'response')
 const raw = ref(false)
 const copyStatus = ref('')
-watch(() => props.entry.id, () => { copyStatus.value = ''; raw.value = false })
+watch(() => props.entry.id, () => {
+  copyStatus.value = ''; raw.value = false
+  activeTab.value = isSkillFailure.value ? 'request' : 'response'
+})
 const http = computed(() => props.entry.http)
 const selectedBody = computed(() => activeTab.value === 'request' ? http.value?.request_body : http.value?.response_body)
 const headersText = computed(() => (activeTab.value === 'request' ? http.value?.request_headers : http.value?.response_headers) || '')
@@ -66,7 +70,26 @@ const parsedBody = computed(() => {
 const formBody = computed(() => body.value?.encoding === 'utf-8' && body.value.complete && !body.value.truncated && contentType.value.includes('application/x-www-form-urlencoded')
   ? Array.from(new URLSearchParams(body.value.text).entries()) : null)
 const legacy = computed(() => parseJSON(props.entry.details || ''))
-const statusClass = computed(() => !http.value?.status ? 'pending' : http.value.status >= 400 ? 'failed' : http.value.status >= 300 ? 'redirect' : 'success')
+const detailFields = computed(() => legacy.value.valid && legacy.value.value !== null && typeof legacy.value.value === 'object' && !Array.isArray(legacy.value.value)
+  ? legacy.value.value as Record<string, unknown> : {})
+const reason = computed(() => typeof detailFields.value.reason === 'string' ? detailFields.value.reason
+  : props.entry.details?.match(/^reason=([^\r\n]+)$/)?.[1] || '')
+const reasonLabels: Record<string, string> = {
+  signing_unconfigured: '未配置签名密钥', token_invalid: '令牌无效', token_not_found: '令牌不存在',
+  token_expired: '令牌已过期', task_missing_or_changed: '任务不存在或已变更', task_instruction_empty: '任务指令为空',
+  client_headers_unrecognized: '客户端请求头未通过识别', browser_guidance: '浏览器访问，已返回引导页面',
+  database_failed: '数据库访问失败', skill_processing_failed: 'Skill 处理失败',
+}
+const reasonLabel = computed(() => reasonLabels[reason.value.split(':')[0] || '']
+  || (/^http_\d{3}$/.test(reason.value) ? 'HTTP 请求失败' : '未识别的访问判定原因'))
+const status = computed(() => http.value?.status ?? (typeof detailFields.value.status === 'number' ? detailFields.value.status : undefined))
+const statusClass = computed(() => !status.value ? 'pending' : status.value >= 400 ? 'failed' : status.value >= 300 ? 'redirect' : 'success')
+const missingBody = computed(() => http.value?.detailed_logging === false
+  ? '已关闭详细日志，未采集正文。'
+  : isSkillFailure.value
+    ? activeTab.value === 'request' ? 'Skill 专用日志不采集请求正文，仅保留原始请求头及异常（如有）。'
+      : 'Skill 专用日志不采集响应头和响应正文，不能据此判断实际响应为空。'
+    : '未采集正文，不能据此判断实际正文为空。')
 async function copyDetails() {
   try {
     await navigator.clipboard.writeText(JSON.stringify(props.entry, null, 2))
@@ -81,7 +104,7 @@ async function copyDetails() {
       <div class="transaction-title">
         <template v-if="http">
           <strong class="method">{{ http.method }}</strong>
-          <span class="status" :class="statusClass">{{ http.status ?? '未收到响应' }}</span>
+          <span class="status" :class="statusClass">HTTP 状态 {{ status ?? '未记录' }}</span>
           <span class="duration">{{ http.duration_ms ?? '—' }} ms</span>
         </template>
         <strong v-else>日志详情</strong>
@@ -92,6 +115,14 @@ async function copyDetails() {
     <div class="context"><span>{{ entry.time }}</span><span>{{ entry.logger }}</span><span v-if="entry.request_id">请求 ID {{ entry.request_id }}</span></div>
     <pre v-if="raw" class="raw-content">{{ JSON.stringify(entry, null, 2) }}</pre>
     <template v-else-if="http">
+      <section v-if="isSkillFailure || entry.details" class="panel">
+        <h2>{{ isSkillFailure ? 'Skill 访问判定' : '日志详情' }}</h2>
+        <p v-if="reason">{{ reasonLabel }} <code>{{ reason }}</code></p>
+        <p v-else-if="isSkillFailure" class="empty">未记录访问判定原因</p>
+        <template v-if="!isSkillFailure"><RuntimeLogJson v-if="legacy.valid" :value="legacy.value" /><pre v-else>{{ entry.details }}</pre></template>
+        <p v-if="isSkillFailure" class="empty">Skill 专用日志不采集响应头和响应正文，不能据此判断实际响应为空。</p>
+      </section>
+      <section v-if="http.exception" class="panel exception"><h2>{{ http.detailed_logging === false ? '异常摘要' : '异常堆栈' }}</h2><pre>{{ http.exception }}</pre></section>
       <p v-if="http.detailed_logging === false" class="panel empty">该请求已关闭详细日志，仅记录 HTTP 摘要及异常类型。</p>
       <nav class="tabs" aria-label="HTTP 详情">
         <button type="button" :aria-pressed="activeTab === 'request'" @click="activeTab = 'request'">请求</button>
@@ -104,7 +135,7 @@ async function copyDetails() {
       <details class="panel headers">
         <summary>{{ activeTab === 'request' ? '请求头' : '响应头' }} <span>{{ headers ? `${headers.length} 项` : '原始文本' }}</span></summary>
         <table v-if="headers?.length"><tbody><tr v-for="([key, value], index) in headers" :key="index"><th scope="row">{{ key }}</th><td>{{ value }}</td></tr></tbody></table>
-        <pre v-else-if="headersText">{{ headersText }}</pre><p v-else class="empty">未采集头信息</p>
+        <pre v-else-if="headersText">{{ headersText }}</pre><p v-else class="empty">{{ http.detailed_logging === false ? '已关闭详细日志，未采集头信息。' : isSkillFailure && activeTab === 'response' ? 'Skill 专用日志不采集响应头。' : '未采集头信息' }}</p>
       </details>
       <section class="panel body-panel">
         <h2>{{ activeTab === 'request' ? '请求正文' : '响应正文' }} <span>{{ contentType || '未提供内容类型' }}</span></h2>
@@ -112,13 +143,12 @@ async function copyDetails() {
         <p v-if="body?.truncated" class="warning">正文超过采集上限 {{ body.limit_bytes }} B，已截断，以下保留已采集片段。</p>
         <p v-if="body && !body.complete" class="warning">{{ activeTab === 'request' ? '应用未读取或未完整读取请求正文，无法确认完整内容。' : '响应正文未完整采集，无法确认完整内容。' }}</p>
         <p v-if="body?.note" class="warning">{{ body.note }}</p>
-        <p v-if="!body" class="empty">未采集正文</p>
+        <p v-if="!body" class="empty">{{ missingBody }}</p>
         <p v-else-if="!body.text" class="empty">{{ body.complete && !body.truncated ? '正文为空' : '未采集到正文内容' }}</p>
         <RuntimeLogJson v-else-if="parsedBody.valid" :value="parsedBody.value" />
         <table v-else-if="formBody"><tbody><tr v-for="([key, value], index) in formBody" :key="index"><th scope="row">{{ key }}</th><td>{{ value }}</td></tr></tbody></table>
         <pre v-else>{{ body.text }}</pre>
       </section>
-      <section v-if="http.exception" class="panel exception"><h2>{{ http.detailed_logging === false ? '异常摘要' : '异常堆栈' }}</h2><pre>{{ http.exception }}</pre></section>
     </template>
     <section v-else class="panel"><RuntimeLogJson v-if="legacy.valid" :value="legacy.value" /><pre v-else>{{ entry.details || entry.message }}</pre></section>
   </div>

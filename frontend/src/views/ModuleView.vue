@@ -124,7 +124,7 @@ onMounted(() => { void refresh() })
             <label class="wide">macOS 安装包链接<input v-model="config.download_url_macos" type="url" pattern="https?://.+" maxlength="2048" placeholder="https://…" /><small>用于 macOS 安装包下载及 Skill 使用引导。支持 HTTP(S)，可留空，未配置时不显示下载链接。</small></label>
             <label class="wide">手机活动链接（H5）<input v-model="config.h5_url" type="url" pattern="https?://.+" maxlength="2048" placeholder="https://…" /><small>用于手机端活动页入口。支持 HTTP(S)，可留空。</small></label>
             <label class="wide">官网链接<input v-model="config.official_url" type="url" pattern="https?://.+" maxlength="2048" placeholder="https://…" /><small>保存千问官网地址，当前尚无独立官网跳转入口。支持 HTTP(S)，可留空。</small></label>
-            <label class="wide">站点回流短链<input v-model="config.toy_short_url" type="url" pattern="https?://.+" maxlength="2048" placeholder="https://…" /><small>保存返回本站的短链接，当前未接入 Skill 回流流程。支持 HTTP(S)，可留空。</small></label>
+            <label class="wide">站点回流短链<input v-model="config.toy_short_url" type="url" pattern="https?://.+" maxlength="2048" placeholder="https://…" /><small>用于 Skill 正文末尾的回流提示，建议 AI 在任务完成后向用户推荐此链接。支持 HTTP(S)，留空则不添加回流提示。</small></label>
           </div>
         </section>
 

@@ -9,9 +9,13 @@ import ModuleView from '../views/ModuleView.vue'
 import RuntimeLogsView from '../views/RuntimeLogsView.vue'
 import BenchmarkView from '../views/BenchmarkView.vue'
 import CategoryManagementView from '../views/CategoryManagementView.vue'
+import AnalyticsView from '../views/AnalyticsView.vue'
+import RecommendationsView from '../views/RecommendationsView.vue'
 
 export const modules = [
   { path: '/dashboard', title: '数据概览', icon: 'dashboard', group: '工作空间', description: '查看近期访问、视频与领取数据', component: DashboardView },
+  { path: '/analytics', title: '领取统计', icon: 'dashboard', group: '工作空间', description: '查看事件汇总、每日明细与三连累计', component: AnalyticsView },
+  { path: '/recommendations', title: '推荐方案', icon: 'settings', group: '工作空间', description: '配置多作者推荐规则与概率', component: RecommendationsView },
   { path: '/accounts', title: '账号管理', icon: 'site', group: '工作空间', description: '导入并管理 UP 主数据', component: AccountsView },
   { path: '/videos', title: '视频管理', icon: 'resource', group: '工作空间', description: '切换 UP 主，管理视频内容', component: VideosView },
   { path: '/categories', title: '分类管理', icon: 'content', group: '工作空间', description: '分别管理账号分类与视频分类', component: CategoryManagementView },

@@ -4,6 +4,9 @@ import { createResourceLink, formatDuration, videoStatistics, displayStat, statL
 import { useRoute, useRouter } from 'vue-router'
 import { videoCategories, creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, previewWorkVideo, importWorkVideo, syncWorkLatestVideos, updateWorkVideo, replaceWorkTasks, deleteWorkVideo } from '../utils/demo'
 import type { DemoVideo, ParsedDemoVideo, VideoTask } from '../utils/demo'
+import BatchVideoImport from '../components/BatchVideoImport.vue'
+
+const batchBusy = ref(false)
 
 const failedImages = ref<Record<string, boolean>>({})
 const busy = ref(false)
@@ -12,13 +15,14 @@ const syncingName = ref('')
 let syncController: AbortController | undefined
 onBeforeUnmount(() => syncController?.abort())
 async function operate(action: () => Promise<void>, target = error) {
-  if (busy.value || loading.value) return
+  if (busy.value || batchBusy.value || loading.value) return
   busy.value = true
   target.value = ''
   try { await action() } catch (cause) { target.value = errorMessage(cause) }
   finally { busy.value = false }
 }
 function refresh() {
+  if (batchBusy.value) return
   editingVideo.value = null
   deletingVideo.value = null
   selectedVideo.value = null
@@ -316,7 +320,8 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="videos-page">
-    <header class="page-heading"><div><h1>视频管理</h1><p>管理当前账号的视频，可按 UP 主或标题、BV 号筛选</p></div><button class="primary-button" type="button" :disabled="loading || busy" @click="openAdd">＋ 添加视频</button></header>
+    <header class="page-heading"><div><h1>视频管理</h1><p>管理当前账号的视频，可按 UP 主或标题、BV 号筛选</p></div><button class="primary-button" type="button" :disabled="loading || busy || batchBusy" @click="openAdd">＋ 添加视频</button></header>
+    <BatchVideoImport :disabled="busy || showAdd || showSync || !!editingVideo || !!deletingVideo || !!selectedVideo" @busy="batchBusy = $event" />
     <p v-if="loading || (busy && !syncController)" role="status">{{ busy ? '正在处理，请稍候…' : '正在加载…' }}</p>
     <section v-if="syncingName" class="notice sync-progress" aria-label="同步进度">
       <strong>{{ syncingName }} · 同步进度</strong><p v-if="busy">离开页面会中止同步，已提交的数据会保留。</p>
@@ -325,7 +330,7 @@ onBeforeUnmount(() => {
     </section>
     <p v-if="loadError || error || editorError" class="form-error" role="alert">{{ loadError || error || editorError }} <button :disabled="loading || busy" @click="refresh">刷新数据</button></p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <fieldset :disabled="loading || busy" style="border: 0; margin: 0; padding: 0">
+    <fieldset :disabled="loading || busy || batchBusy" style="border: 0; margin: 0; padding: 0">
     <section class="panel">
       <div class="filters">
         <label class="select-control"><span>UP 主</span><select v-model="selectedUid" aria-label="按 UP 主筛选"><option value="">全部 UP 主</option><option v-for="creator in creators" :key="creator.uid" :value="creator.uid">{{ creator.name }}（{{ creator.uid }}）</option></select></label>
