@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { currentUser } from '../utils/auth'
 import ProxyPoolSettings from '../components/ProxyPoolSettings.vue'
+import AutoSyncSettings from '../components/AutoSyncSettings.vue'
 import { ApiError, request } from '../utils/api'
 import { watchToast } from '../utils/toast'
 
@@ -38,7 +39,7 @@ const modalFields: TextField[] = [
   { key: 'modal_btn', label: '弹窗按钮文案', max: 200 },
   { key: 'os_text', label: '设备版本提示', max: 500 },
 ]
-const activeTab = ref<'overview' | 'qwen' | 'proxy'>('overview')
+const activeTab = ref<'overview' | 'qwen' | 'proxy' | 'auto-sync'>('overview')
 const config = ref<QwenConfig | null>(null)
 const loading = ref(false)
 const saving = ref(false)
@@ -96,8 +97,10 @@ onMounted(() => { void refresh() })
       <button type="button" :class="{ active: activeTab === 'overview' }" :aria-current="activeTab === 'overview' ? 'page' : undefined" aria-controls="overview-panel" @click="activeTab = 'overview'">站点概览</button>
       <button type="button" :class="{ active: activeTab === 'qwen' }" :aria-current="activeTab === 'qwen' ? 'page' : undefined" aria-controls="qwen-panel" @click="activeTab = 'qwen'">千问办公</button>
       <button v-if="currentUser.is_admin" type="button" :class="{ active: activeTab === 'proxy' }" :aria-current="activeTab === 'proxy' ? 'page' : undefined" aria-controls="proxy-panel" @click="activeTab = 'proxy'">代理池</button>
+      <button v-if="currentUser.is_admin" type="button" :class="{ active: activeTab === 'auto-sync' }" :aria-current="activeTab === 'auto-sync' ? 'page' : undefined" aria-controls="auto-sync-panel" @click="activeTab = 'auto-sync'">定期同步</button>
     </nav>
     <div v-if="currentUser.is_admin && activeTab === 'proxy'" id="proxy-panel"><ProxyPoolSettings /></div>
+    <div v-if="currentUser.is_admin && activeTab === 'auto-sync'" id="auto-sync-panel"><AutoSyncSettings /></div>
 
     <section v-show="activeTab === 'overview'" id="overview-panel" class="module-panel" aria-labelledby="overview-title">
       <div class="panel-heading">

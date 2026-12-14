@@ -136,6 +136,8 @@ export interface ApiUser {
   is_admin: boolean
 }
 export interface CreatorProfile {
+  profile_synced_at: string | null
+  videos_synced_at: string | null
   avatar_url: string
   signature: string
   archive_count: number
@@ -146,19 +148,20 @@ export interface CreatorProfile {
   official_type: number
 }
 export function creatorProfile(row: Partial<CreatorProfile>): CreatorProfile {
-  return { avatar_url: row.avatar_url ?? '', signature: row.signature ?? '',
+  return { profile_synced_at: row.profile_synced_at ?? null, videos_synced_at: row.videos_synced_at ?? null, avatar_url: row.avatar_url ?? '', signature: row.signature ?? '',
     archive_count: row.archive_count ?? 0, total_likes: row.total_likes ?? 0,
     official_role: row.official_role ?? 0, official_title: row.official_title ?? '',
     official_description: row.official_description ?? '', official_type: row.official_type ?? -1 }
 }
 export interface VideoProfile {
+  metadata_synced_at: string | null;
   cover_url: string; description: string; duration: number;
   owner_uid: string; owner_name: string; owner_avatar_url: string; owner: Record<string, unknown>;
   likes: number; danmaku: number; reply: number; favorite: number; coin: number; share: number;
   stat: Record<string, unknown>;
 }
 export function videoProfile(row: Partial<VideoProfile>): VideoProfile {
-  return { cover_url: row.cover_url ?? '', description: row.description ?? '', duration: row.duration ?? 0,
+  return { metadata_synced_at: row.metadata_synced_at ?? null, cover_url: row.cover_url ?? '', description: row.description ?? '', duration: row.duration ?? 0,
     owner_uid: row.owner_uid ?? '', owner_name: row.owner_name ?? '', owner_avatar_url: row.owner_avatar_url ?? '',
     owner: row.owner ?? {}, likes: row.likes ?? 0, danmaku: row.danmaku ?? 0, reply: row.reply ?? 0,
     favorite: row.favorite ?? 0, coin: row.coin ?? 0, share: row.share ?? 0, stat: row.stat ?? {} }

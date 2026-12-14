@@ -167,7 +167,7 @@ async function syncCreator() {
           <div><strong>{{ creator.total_likes.toLocaleString('zh-CN') }}</strong><span>B站获赞数</span></div>
           <div><strong>{{ videoCounts.get(creator.uid) ?? 0 }}</strong><span>本地收录数</span></div>
         </div>
-        <p class="sync-time"><span class="sync-dot"></span>最近更新 <time>{{ new Date(creator.updatedAt).toLocaleString('zh-CN') }}</time></p>
+        <p class="sync-time"><span class="sync-dot"></span>资料同步 {{ creator.profile_synced_at ? new Date(creator.profile_synced_at).toLocaleString('zh-CN') : '暂无记录' }} · 视频拉取 {{ creator.videos_synced_at ? new Date(creator.videos_synced_at).toLocaleString('zh-CN') : '暂无记录' }}</p>
         <div class="card-actions">
           <RouterLink class="text-button" :to="`/videos?up=${creator.uid}`">查看视频 <span>↗</span></RouterLink>
           <button class="text-button sync-button" type="button" @click="openSync(creator.uid)">视频同步配置</button>

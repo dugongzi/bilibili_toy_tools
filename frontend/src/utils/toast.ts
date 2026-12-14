@@ -4,6 +4,7 @@ import type { SyncProgress } from './api'
 export type ToastKind = 'success' | 'error' | 'info'
 export interface ToastItem {
   id: number; kind: ToastKind; message: string
+  details?: {label: string; lines: string[]}
   sync?: { done: number; total: number | null; failures: SyncProgress[]; running: boolean; retry?: () => void; refresh?: () => void }
 }
 
@@ -20,15 +21,15 @@ export function dismissToast(id: number) {
   entries.value = entries.value.filter(entry => entry.id !== id)
 }
 
-export function showToast(message: string, kind: ToastKind = 'info') {
+export function showToast(message: string, kind: ToastKind = 'info', details?: ToastItem['details'], durationMs?: number) {
   if (!message.trim()) return
   const id = ++nextId
-  entries.value = [...entries.value, {id, kind, message}]
+  entries.value = [...entries.value, {id, kind, message, details}]
   if (entries.value.length > 5) {
     const oldest = entries.value.find(entry => !entry.sync?.running)
     if (oldest) dismissToast(oldest.id)
   }
-  timers.set(id, setTimeout(() => dismissToast(id), kind === 'error' ? 9000 : 4500))
+  timers.set(id, setTimeout(() => dismissToast(id), durationMs ?? (kind === 'error' ? 9000 : 4500)))
   return id
 }
 
