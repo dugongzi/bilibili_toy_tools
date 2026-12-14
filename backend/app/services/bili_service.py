@@ -1,4 +1,6 @@
 import asyncio
+from collections import OrderedDict
+from copy import deepcopy
 import json
 from datetime import datetime, timezone
 import re
@@ -87,15 +89,74 @@ class LoggedYoutubeDL(YoutubeDL):
         return response
 
 
+_client = None
+_lock = asyncio.Lock()
+_cache = OrderedDict()
+_cooldown_until = 0.0
+_API = 'https://api.bilibili.com'
+
+
+async def close_bili_client():
+    global _client, _cooldown_until
+    if _client is not None:
+        await _client.aclose()
+        _client = None
+    _cache.clear()
+    _cooldown_until = 0.0
+
+
+def _check_limit(response, payload=None):
+    global _cooldown_until
+    if response.status_code in (412, 429) or (isinstance(payload, dict) and payload.get('code') == -412):
+        _cooldown_until = perf_counter() + 60
+        logger.warning('B 站请求受限 path=%s status=%s', response.request.url.path, response.status_code)
+        raise HTTPException(503, 'B 站暂时限制请求，请稍后重试')
+
+
 async def fetch_data(path, params):
+    global _client
+    key = (path, tuple(sorted(params.items())))
+    async with _lock:
+        now = perf_counter()
+        if key in _cache:
+            expires, data = _cache.pop(key)
+            if expires > now:
+                _cache[key] = (expires, data)
+                return deepcopy(data)
+        if now < _cooldown_until:
+            raise HTTPException(503, 'B 站暂时限制请求，请稍后重试')
+        if _client is None:
+            _client = httpx.AsyncClient(timeout=15, headers={
+                'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.bilibili.com/',
+                'Origin': 'https://www.bilibili.com', 'Accept': 'application/json, text/plain, */*',
+            })
+        data = await _request_data(_client, path, params)
+        ttl = 600 if path == '/x/web-interface/card' else 300
+        _cache[key] = (perf_counter() + ttl, deepcopy(data))
+        if len(_cache) > 256:
+            _cache.popitem(last=False)
+        return data
+
+
+async def _request_data(client, path, params):
     started_at = perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=15, headers={
-            'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.bilibili.com/',
-        }) as client:
-            response = await runtime_logs.upstream_get(client, f'https://api.bilibili.com{path}', params=params)
-            response.raise_for_status()
-            payload = response.json()
+        # Keep the anonymous identifier out of detailed HTTP response logs.
+        if not any(c.name == 'buvid3' and c.value and not c.is_expired() for c in client.cookies.jar):
+            visitor = await client.get(f'{_API}/x/frontend/finger/spi')
+            _check_limit(visitor)
+            visitor.raise_for_status()
+            info = visitor.json()
+            _check_limit(visitor, info)
+            buvid = (info.get('data') or {}).get('b_3')
+            if info.get('code') != 0 or not isinstance(buvid, str) or not buvid:
+                raise HTTPException(502, 'B 站访客会话初始化失败')
+            client.cookies.set('buvid3', buvid, domain='api.bilibili.com')
+        response = await runtime_logs.upstream_get(client, f'{_API}{path}', params=params)
+        _check_limit(response)
+        response.raise_for_status()
+        payload = response.json()
+        _check_limit(response, payload)
         if runtime_logs.details_enabled():
             logger.info('B 站业务响应 path=%s code=%s message=%s',
                         path, payload.get('code'), payload.get('message'))

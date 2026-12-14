@@ -386,14 +386,14 @@ async def upstream_get(client, url, **kwargs):
     request = client.build_request('GET', url, **kwargs)
     detailed = details_enabled()
     transaction = http_transaction(request.method, request.url,
-                                   request.headers.multi_items() if detailed else (),
+                                   [(k, v) for k, v in request.headers.multi_items() if k.lower() != "cookie"] if detailed else (),
                                    body_data(request.content) if detailed else None, detailed)
     exc = None
     try:
         response = await client.send(request, stream=True)
         transaction['status'] = response.status_code
         if detailed:
-            transaction['response_headers'] = raw_text(json.dumps(response.headers.multi_items(), ensure_ascii=False))
+            transaction['response_headers'] = raw_text(json.dumps([(k, v) for k, v in response.headers.multi_items() if k.lower() != "set-cookie"], ensure_ascii=False))
         try:
             await response.aread()
             if detailed:

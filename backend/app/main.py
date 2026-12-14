@@ -20,7 +20,7 @@ from app.api.growth_routes import router as growth_router
 from app.auth import bootstrap_admin
 from app.config import settings
 from app.db import engine
-from app.services import runtime_logs
+from app.services import bili_service, runtime_logs
 
 
 def selector_loop_factory():
@@ -38,6 +38,7 @@ async def lifespan(app):
     try:
         yield
     finally:
+        await bili_service.close_bili_client()
         await engine.dispose()
         runtime_logs.log_event(logging.INFO, 'shutdown')
 

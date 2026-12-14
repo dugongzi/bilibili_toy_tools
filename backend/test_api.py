@@ -720,15 +720,44 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BiliTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncTearDown(self):
+        await bili_service.close_bili_client()
+
+    async def test_visitor_cache_and_cooldown(self):
+        calls = []
+
+        def handle(request):
+            calls.append(request.url.path)
+            if request.url.path.endswith('/spi'):
+                return httpx.Response(200, json={'code': 0, 'data': {'b_3': 'visitor'}})
+            self.assertIn('buvid3=visitor', request.headers['cookie'])
+            if len(calls) == 3:
+                return httpx.Response(412, text='blocked')
+            return httpx.Response(200, json={'code': 0, 'data': {'value': 1}})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        path = '/x/web-interface/view'
+        with patch.object(bili_service.httpx, 'AsyncClient', return_value=client):
+            first = await bili_service.fetch_data(path, {'bvid': 'a'})
+            first['value'] = 2
+            self.assertEqual(await bili_service.fetch_data(path, {'bvid': 'a'}), {'value': 1})
+            for bvid in ('b', 'c'):
+                with self.assertRaises(HTTPException) as caught:
+                    await bili_service.fetch_data(path, {'bvid': bvid})
+                self.assertEqual(caught.exception.status_code, 503)
+            self.assertEqual(len(calls), 3)
+
     async def test_http_success_timeout_rejection_and_invalid_payload(self):
         client_factory = httpx.AsyncClient
         cases = [
             ({'code': 0, 'data': {'value': 1}}, None),
-            ({'code': -412, 'message': 'blocked'}, 502),
+            ({'code': -412, 'message': 'blocked'}, 503),
             ([], 502),
         ]
         for payload, status in cases:
-            transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+            await bili_service.close_bili_client()
+            transport = httpx.MockTransport(lambda request: httpx.Response(200, json=(
+                {'code': 0, 'data': {'b_3': 'visitor'}} if request.url.path.endswith('/spi') else payload)))
             with patch.object(bili_service.httpx, 'AsyncClient', return_value=client_factory(transport=transport)):
                 if status:
                     with self.assertRaises(HTTPException) as caught:
@@ -736,6 +765,8 @@ class BiliTransportTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(caught.exception.status_code, status)
                 else:
                     self.assertEqual(await bili_service.fetch_data('/x/web-interface/card', {'mid': '1'}), {'value': 1})
+
+        await bili_service.close_bili_client()
 
         def timeout(request):
             raise httpx.ReadTimeout('timeout', request=request)
