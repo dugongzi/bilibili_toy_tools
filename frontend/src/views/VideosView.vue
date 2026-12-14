@@ -35,6 +35,11 @@ const route = useRoute()
 const router = useRouter()
 const selectedUid = ref(typeof route.query.up === 'string' ? route.query.up : '')
 const search = ref('')
+const searchDraft = ref('')
+function clearSearch() {
+  searchDraft.value = ''
+  search.value = ''
+}
 const categoryFilter = ref('')
 const sortBy = ref('published')
 const selectedVideo = ref<DemoVideo | null>(null)
@@ -68,7 +73,7 @@ async function addVideo() {
     const imported = await importWorkVideo(input)
     await loadWorkData()
     selectedUid.value = videos.value.find(video => video.id === imported.id)?.uid ?? ''
-    search.value = ''
+    clearSearch()
     notice.value = '视频已导入并关联 UP 主，重复导入返回已有视频。'
     showAdd.value = false
   })
@@ -101,7 +106,7 @@ async function syncLatestVideos() {
       notice.value = `${creator.name} 已同步 ${count} 条视频。`
     } finally { syncController = undefined }
     await loadWorkData()
-    search.value = ''
+    clearSearch()
   })
 }
 
@@ -334,7 +339,11 @@ onBeforeUnmount(() => {
     <section class="panel">
       <div class="filters">
         <label class="select-control"><span>UP 主</span><select v-model="selectedUid" aria-label="按 UP 主筛选"><option value="">全部 UP 主</option><option v-for="creator in creators" :key="creator.uid" :value="creator.uid">{{ creator.name }}（{{ creator.uid }}）</option></select></label>
-        <label class="search-control"><span class="search-icon" aria-hidden="true">⌕</span><input v-model="search" type="search" placeholder="搜索标题或 BV 号" aria-label="搜索标题或 BV 号"><button v-if="search" type="button" aria-label="清除搜索" @click="search = ''">×</button></label>
+        <div class="search-control">
+          <input v-model="searchDraft" type="text" placeholder="搜索标题或 BV 号" aria-label="搜索标题或 BV 号">
+          <button v-if="searchDraft || search" type="button" aria-label="清除搜索" @click="clearSearch">×</button>
+          <button type="button" class="submit-search" @click="search = searchDraft.trim()">搜索</button>
+        </div>
         <div class="sync-control"><button class="secondary-button" type="button" :disabled="!selectedCreator" @click="openSync">视频同步配置</button><span>{{ selectedCreator ? '从 B 站读取最新视频' : '选择一位 UP 主后可同步' }}</span></div>
       </div>
       <label class="select-control"><span>视频分类</span><select v-model="categoryFilter"><option value="">全部分类</option><option v-if="categoryFilter && !videoCategories.some(item => item.id === categoryFilter)" :value="categoryFilter">原筛选分类已删除</option><option v-for="category in videoCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
@@ -345,7 +354,7 @@ onBeforeUnmount(() => {
           <tbody><tr v-for="video in filteredVideos" :key="video.id"><td class="video-cell"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span></td><td><span v-for="id in video.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td title="服务端尚未提供领取指标">—</td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
         </table>
       </div>
-      <div v-else-if="!loading && !loadError" class="empty-state"><span class="empty-icon" aria-hidden="true">▷</span><h2>没有找到匹配的视频</h2><p>{{ search ? '试试其他标题关键词或 BV 号。' : '当前 UP 主还没有可展示的视频。' }}</p><button v-if="search" class="clear-button" type="button" @click="search = ''">清除搜索条件</button></div>
+      <div v-else-if="!loading && !loadError" class="empty-state"><span class="empty-icon" aria-hidden="true">▷</span><h2>没有找到匹配的视频</h2><p>{{ search ? '试试其他标题关键词或 BV 号。' : '当前 UP 主还没有可展示的视频。' }}</p><button v-if="search" class="clear-button" type="button" @click="clearSearch">清除搜索条件</button></div>
     </section>
     </fieldset>
     <div id="work-video-menu" ref="videoMenu" popover="manual" class="video-menu" @click="closeVideoMenu">
@@ -516,7 +525,7 @@ h1 { color: #383d4b; font-size: 24px; font-weight: 650; letter-spacing: -.5px; }
 .select-control select { min-height: 37px; padding: 0 31px 0 10px; border: 1px solid #e9ebf0; border-radius: 6px; outline: none; color: #555b69; background: white; font-size: 11px; }
 .select-control select:focus, .search-control:focus-within { border-color: #e49ab0; box-shadow: 0 0 0 3px #fceef3; }
 .search-control { display: flex; box-sizing: border-box; width: min(100%, 300px); min-height: 37px; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #e9ebf0; border-radius: 6px; color: #a7adba; }
-.search-icon { font-size: 19px; line-height: 1; transform: rotate(-20deg); }
+.search-control .submit-search { flex: none; color: #a03a60; font-size: 12px; font-weight: 700; }
 .search-control input { width: 100%; min-width: 0; border: 0; outline: 0; color: #4b5060; background: transparent; font: inherit; font-size: 11px; }
 .search-control input::placeholder { color: #b0b6c1; }
 .search-control button { border: 0; padding: 0; color: #a2a8b3; background: transparent; cursor: pointer; font-size: 17px; }

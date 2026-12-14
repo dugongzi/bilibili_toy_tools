@@ -10,6 +10,9 @@ const { addBenchmarkCreator, benchmarkVideoCategories, benchmarkCategories, benc
 const route = useRoute()
 const router = useRouter()
 const search = ref('')
+const videoSearchDraft = ref('')
+const creatorSearchDraft = ref('')
+const adderSearchDraft = ref('')
 const selectedVideo = ref<BenchmarkVideo | null>(null)
 const failedImages = ref<Record<string, boolean>>({})
 const notice = ref('')
@@ -145,7 +148,15 @@ async function reload() {
   if (page.value === 'videos') await refreshVideos()
   else loading.value = false
 }
-watch([search, selectedUid, sortBy, sortDirection, videoCategoryFilter], () => { videoPage.value = 1; if (page.value === 'videos') void refreshVideos() })
+function applyVideoFilters() {
+  if (videoPage.value !== 1) videoPage.value = 1
+  else if (page.value === 'videos') void refreshVideos()
+}
+function searchVideos() {
+  search.value = videoSearchDraft.value.trim()
+  applyVideoFilters()
+}
+watch([selectedUid, sortBy, sortDirection, videoCategoryFilter], applyVideoFilters)
 watch(videoPage, () => { if (page.value === 'videos') void refreshVideos() })
 watch(page, () => { if (page.value === 'videos') void refreshVideos() })
 async function mutate(action: () => Promise<void>, message: string | (() => string)) {
@@ -287,7 +298,7 @@ onBeforeUnmount(() => {
     <section v-else-if="page === 'accounts'" class="panel">
       <div class="section-heading"><h2>对标 UP 主列表</h2></div>
       <form class="toolbar" @submit.prevent="importCreator"><label>UP 主主页链接<input v-model="creatorLink" placeholder="https://space.bilibili.com/数字UID"></label><button class="primary-button" type="submit">导入 UP 主</button><span>从 B 站读取账号资料</span></form>
-      <div class="filters"><label>搜索账号<input v-model="creatorSearch" type="search" placeholder="名称或 UID"></label><label>搜索添加人选项<input v-model="adderSearch" type="search" placeholder="输入添加人名称或 ID"></label><label>添加人<select v-model="creatorFilter"><option value="">全部用户</option><option value="mine">我添加的</option><option v-for="adder in adders" :key="adder.id" :value="adder.id">{{ adder.name }}</option></select></label><label>分类<select v-model="categoryFilter"><option value="">全部分类</option><option v-if="categoryFilter && !benchmarkCategories.some(item => item.id === categoryFilter)" :value="categoryFilter">原筛选分类已删除</option><option v-for="category in benchmarkCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label></div>
+      <div class="filters"><label>搜索账号<input v-model="creatorSearchDraft" type="search" placeholder="名称或 UID"></label><button type="button" class="primary-button" @click="creatorSearch = creatorSearchDraft.trim(); creatorPage = 1">搜索账号</button><label>搜索添加人选项<input v-model="adderSearchDraft" type="search" placeholder="输入添加人名称或 ID"></label><button type="button" class="primary-button" @click="adderSearch = adderSearchDraft.trim()">搜索添加人</button><label>添加人<select v-model="creatorFilter"><option value="">全部用户</option><option value="mine">我添加的</option><option v-for="adder in adders" :key="adder.id" :value="adder.id">{{ adder.name }}</option></select></label><label>分类<select v-model="categoryFilter"><option value="">全部分类</option><option v-if="categoryFilter && !benchmarkCategories.some(item => item.id === categoryFilter)" :value="categoryFilter">原筛选分类已删除</option><option v-for="category in benchmarkCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label></div>
       <div class="table-wrap"><table><thead><tr><th>UP 主</th><th>UID</th><th>分类</th><th>粉丝</th><th>B站投稿数</th><th>B站获赞数</th><th>本地收录数</th><th>添加人</th><th>添加时间</th><th>操作</th></tr></thead><tbody><tr v-for="creator in pagedCreators" :key="creator.uid"><td class="creator-name"><div class="creator-heading"><span class="avatar"><img v-if="creator.avatar_url && failedAvatars[creator.id] !== creator.avatar_url" :src="creator.avatar_url" :alt="`${creator.name}的头像`" referrerpolicy="no-referrer" @error="failedAvatars[creator.id] = creator.avatar_url"><template v-else>{{ Array.from(creator.name)[0] }}</template></span><a :href="`https://space.bilibili.com/${creator.uid}`" target="_blank" rel="noopener noreferrer">{{ creator.name }}</a></div><p class="profile-text">{{ creator.signature || '暂无签名' }}</p><p class="profile-text official">{{ creator.official_title || (creator.official_type >= 0 || creator.official_role > 0 ? 'B站认证' : '暂无认证') }}<span v-if="creator.official_description"> · {{ creator.official_description }}</span></p></td><td>{{ creator.uid }}</td><td><span v-for="id in creator.categoryIds" :key="id" class="category-chip">{{ benchmarkCategories.find(category => category.id === id)?.name }}</span><span v-if="!creator.categoryIds.length">—</span></td><td>{{ creator.followers.toLocaleString('zh-CN') }}</td><td>{{ creator.archive_count.toLocaleString('zh-CN') }}</td><td>{{ creator.total_likes.toLocaleString('zh-CN') }}</td><td>{{ accountStats.get(creator.uid)?.video_count ?? '—' }}</td><td>{{ creatorName(creator) }}</td><td>{{ new Date(creator.createdAt).toLocaleString('zh-CN') }}</td><td class="row-actions"><RouterLink class="action-link" :to="{ path: '/benchmark/videos', query: { up: creator.uid } }">查看视频</RouterLink><button class="text-button" type="button" @click="openSync(creator.uid)">视频同步配置</button><button class="text-button" type="button" @click="openCreatorEdit(creator.uid, creator.name, creator.categoryIds)">编辑</button><button class="text-button" type="button" @click="deletingCreator = creator.uid">删除</button></td></tr></tbody></table><p v-if="!loading && !filteredCreators.length && !resourceErrors['账号']" class="empty-state">没有符合筛选条件的对标 UP 主。</p></div>
       <nav class="pagination" aria-label="账号分页"><button type="button" class="secondary-button" :disabled="creatorPage <= 1" @click="creatorPage--">上一页</button><span>共 {{ filteredCreators.length }} 个账号，第 {{ creatorPage }} / {{ Math.max(1, Math.ceil(filteredCreators.length / 50)) }} 页</span><button type="button" class="secondary-button" :disabled="creatorPage * 50 >= filteredCreators.length" @click="creatorPage++">下一页</button></nav>
     </section>
@@ -301,7 +312,8 @@ onBeforeUnmount(() => {
       </div>
       <div class="filters video-filters" aria-label="视频筛选">
         <label>筛选 UP 主<select v-model="selectedUid"><option value="">全部 UP 主</option><option v-if="selectedUid && !benchmarkCreators.some(item => item.uid === selectedUid)" :value="selectedUid">UID {{ selectedUid }}（原筛选账号）</option><option v-for="creator in benchmarkCreators" :key="creator.uid" :value="creator.uid">{{ creator.name }}</option></select></label>
-        <label>搜索视频<input v-model="search" type="search" placeholder="搜索标题或 BV 号"></label>
+        <label>搜索视频<input v-model="videoSearchDraft" type="search" placeholder="搜索标题或 BV 号"></label>
+        <button type="button" class="primary-button" @click="searchVideos">搜索视频</button>
         <label>视频分类<select v-model="videoCategoryFilter"><option value="">全部分类</option><option v-if="videoCategoryFilter && !benchmarkVideoCategories.some(item => item.id === videoCategoryFilter)" :value="videoCategoryFilter">原筛选分类已删除</option><option v-for="category in benchmarkVideoCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
       </div>
       <div class="filters video-sort" aria-label="视频排序">
