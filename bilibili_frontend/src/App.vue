@@ -14,6 +14,7 @@ type Resource = {
   views: number;
   duration: number | string;
   categories: string[]
+  entry?: string
 }
 type Creator = { uid: number | string; name: string; avatar_url: string; signature: string }
 type Promo = {
@@ -71,10 +72,29 @@ type Claim = {
 }
 
 type Placement = 'claim'
-type RecommendationItem = {video_id: string; rule: string}
-type RecommendationBatch = {scheme_id: string | null; items: RecommendationItem[]; recommendation_token?: string; expires_at?: string}
-type RecommendationClick = {video_id: string; scheme_id: string; placement: Placement; recommendation_token: string; recommendation_click_id: string}
-type RankingItem = {video_id: string; title: string; claims: number}
+type RecommendationItem = {
+  video_id: string;
+  rule: string;
+  bvid: string;
+  title: string;
+  cover_url: string;
+  same_creator?: boolean;
+  entry?: string
+}
+type RecommendationBatch = {
+  scheme_id: string | null;
+  items: RecommendationItem[];
+  recommendation_token?: string;
+  expires_at?: string
+}
+type RecommendationClick = {
+  video_id: string;
+  scheme_id: string;
+  placement: Placement;
+  recommendation_token: string;
+  recommendation_click_id: string
+}
+type RankingItem = { video_id: string; title: string; claims: number }
 const entryId = new URLSearchParams(window.location.search).get('entry') || ''
 let anonymousVisitor = ''
 function anonymousContext() {
@@ -200,6 +220,11 @@ async function openRecommended(placement: Placement, resource: Resource, exclude
   const key = recommendationKey(placement, exclude)
   if (recommendationExpired(recommendationBatches.value[key])) await loadRecommendations(placement, exclude)
   const metadata = recommendationMetadata(placement, resource, exclude)
+  if (resource.entry && /^[A-Za-z0-9_-]{16}$/.test(resource.entry)) {
+    if (metadata) await track('recommendation_click', resource.id, metadata)
+    window.location.assign(`/?entry=${encodeURIComponent(resource.entry)}`)
+    return
+  }
   openModal(resource)
   if (metadata && !recommendationExpired(recommendationBatches.value[key])) {
     const context = anonymousContext()
@@ -1041,11 +1066,25 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="!claim.tasks.length" class="helper">该视频暂无可领取任务。</p>
         </template>
-        <section v-if="claim" :key="selected.id" class="growth-panel claim-recommendations" aria-labelledby="claim-recommendations-title">
-          <div class="growth-heading"><h3 id="claim-recommendations-title">为你推荐</h3><button class="button" :disabled="recommendationLoading[recommendationKey('claim', selected.id)]" @click="loadRecommendations('claim', selected.id, true)">{{ recommendationLoading[recommendationKey('claim', selected.id)] ? '加载中…' : '换一批' }}</button></div>
-          <p v-if="recommendationErrors[recommendationKey('claim', selected.id)]" class="helper" role="status">{{ recommendationErrors[recommendationKey('claim', selected.id)] }}</p>
-          <div class="recommendation-grid"><button v-for="item in recommended('claim', selected.id)" :key="`${recommendationBatches[recommendationKey('claim', selected.id)]?.recommendation_token}:${item.id}`" :ref="element => exposeRecommendation(element, 'claim', item, selected?.id)" class="recommendation-card" @click="openRecommended('claim', item, selected.id)"><img v-if="item.cover_url" :src="item.cover_url" alt="" referrerpolicy="no-referrer" loading="lazy"/><strong>{{ item.title }}</strong><span>查看资源 →</span></button></div>
-          <p v-if="!recommendationLoading[recommendationKey('claim', selected.id)] && !recommended('claim', selected.id).length && !recommendationErrors[recommendationKey('claim', selected.id)]" class="helper">暂无其他推荐资源</p>
+        <section v-if="claim" :key="selected.id" class="growth-panel claim-recommendations"
+                 aria-labelledby="claim-recommendations-title">
+          <div class="growth-heading"><h3 id="claim-recommendations-title">为你推荐</h3>
+            <button class="button" :disabled="recommendationLoading[recommendationKey('claim', selected.id)]"
+                    @click="loadRecommendations('claim', selected.id, true)">
+              {{ recommendationLoading[recommendationKey('claim', selected.id)] ? '加载中…' : '换一批' }}
+            </button>
+          </div>
+          <p v-if="recommendationErrors[recommendationKey('claim', selected.id)]" class="helper" role="status">
+            {{ recommendationErrors[recommendationKey('claim', selected.id)] }}</p>
+          <div class="recommendation-grid">
+            <button v-for="item in recommended('claim', selected.id)"
+                    :key="`${recommendationBatches[recommendationKey('claim', selected.id)]?.recommendation_token}:${item.id}`"
+                    :ref="element => exposeRecommendation(element, 'claim', item, selected?.id)"
+                    class="recommendation-card" @click="openRecommended('claim', item, selected.id)">
+              <strong>{{ item.title }}</strong><span>查看资源 →</span></button>
+          </div>
+          <p v-if="!recommendationLoading[recommendationKey('claim', selected.id)] && !recommended('claim', selected.id).length && !recommendationErrors[recommendationKey('claim', selected.id)]"
+             class="helper">暂无其他推荐资源</p>
         </section>
       </section>
     </div>

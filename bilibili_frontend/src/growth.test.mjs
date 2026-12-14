@@ -18,6 +18,13 @@ test('公开埋点携带后端要求的 CSRF 校验头', async () => {
 
 const app = readFileSync(new URL('./App.vue', import.meta.url), 'utf8')
 
+test('跨作者推荐保留后台返回的资源入口，不受当前作者资源列表过滤', () => {
+  const items = [{video_id: 'cross', bvid: 'BV1234567890', title: '跨作者资源', same_creator: false, entry: '1234567890abcdef'}]
+  assert.equal(recommendationItems(items, [], 'current')[0].id, 'cross')
+  assert.equal(recommendationItems([{...items[0], entry: 'invalid'}], [], 'current').length, 0)
+  assert.match(app, /window.location.assign\(`\/\?entry=/)
+})
+
 test('DEV 原始 entry 根入口自动使用调试领取，生产保持正常流程', () => {
   const expression = app.match(/const localPreview = (.+)/)[1]
   function mode(dev, path, search) {

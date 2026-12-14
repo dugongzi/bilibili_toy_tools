@@ -91,6 +91,24 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([i['video_id'] for i in result.json()['items']], [video['id']])
         empty = await self.client.get(f'/api/public/entry/{entry}/recommendations?placement=claim&exclude_video_id={video["id"]}')
         self.assertEqual(empty.json()['items'], [])
+
+        # A specified pool containing only the current resource must still
+        # recommend the author's other claimable resources after exclusion.
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from app.services import growth_service as growth
+        creator_row = SimpleNamespace(id=uuid4(), user_id=uuid4())
+        current = SimpleNamespace(id=uuid4(), creator_id=creator_row.id, bvid='BV1234567890', title='Current', cover_url='')
+        other_resource = SimpleNamespace(id=uuid4(), creator_id=creator_row.id, bvid='BV1234567891', title='Other', cover_url='',
+                                         description='', published_at=None, views=0, duration=0, categories=[])
+        rule = {'kind': 'selected', 'probability': 100, 'limit': 10,
+                'items': [{'video_id': str(current.id), 'weight': 1}]}
+        db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
+        for configured in (rule, {**rule, 'quota': 3}):
+            with patch.object(growth, 'resource_videos', new=AsyncMock(return_value=[current, other_resource])):
+                recommendations = await growth.recommend(db, creator_row, SimpleNamespace(count=3, rules=[configured]), current.id)
+            self.assertEqual([item['video_id'] for item in recommendations], [str(other_resource.id)])
+            self.assertEqual(recommendations[0]['rule'], 'latest')
         self.assertEqual((await self.client.delete(f'/api/work/recommendations/{scheme["id"]}?version=99')).status_code, 409)
         await self.switch_user()
         self.assertEqual((await self.client.get('/api/work/recommendations')).json()['items'], [])
@@ -437,12 +455,46 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
         from app.services import growth_service as growth
-        videos = [SimpleNamespace(id=uuid4(), bvid='BV1234567890', title='Video', cover_url='') for _ in range(3)]
+        creator = SimpleNamespace(id=uuid4(), user_id=uuid4())
+        videos = [SimpleNamespace(id=uuid4(), creator_id=creator.id, bvid='BV1234567890', title='Video', cover_url='',
+                                  description='', published_at=None, views=0, duration=0, categories=[]) for _ in range(3)]
+        db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: videos)))
         scheme = SimpleNamespace(count=6, rules=[{'kind': 'selected', 'probability': 100, 'limit': 1,
             'items': [{'video_id': str(v.id), 'weight': i + 1} for i, v in enumerate(videos)]}])
         with patch.object(growth, 'resource_videos', new=AsyncMock(return_value=videos)):
-            result = await growth.recommend(None, None, scheme, None)
+            result = await growth.recommend(db, creator, scheme, None)
         self.assertEqual({i['video_id'] for i in result}, {str(v.id) for v in videos})
+
+    async def test_fixed_quota_sampling_preserves_overlapping_pools_and_fills_shortages(self):
+        from app.services.growth_service import sample_recommendations
+        rules = [{'kind': 'latest', 'quota': 2}, {'kind': 'hot', 'quota': 2}, {'kind': 'selected', 'quota': 2}]
+        pools = [[{'video_id': i} for i in ids] for ids in [('a', 'b', 'c', 'd'), ('a', 'b'), ('e', 'f')]]
+        result = sample_recommendations(rules, pools, 6, random.Random(1))
+        self.assertEqual(len({item['video_id'] for item in result}), 6)
+        self.assertEqual([sum(item['rule'] == rule['kind'] for item in result) for rule in rules], [2, 2, 2])
+        pools[1] = []
+        result = sample_recommendations(rules, pools, 6, random.Random(1))
+        self.assertEqual(len({item['video_id'] for item in result}), 6)
+
+    async def test_specified_recommendation_can_cross_authors_within_workspace(self):
+        creator, video = await self.resource()
+        other, other_video = await self.resource()
+        entry = (await self.client.post(f'/api/work/videos/{video["id"]}/resource-link')).json()['url'].split('entry=')[1]
+        payload = {'name': 'Cross author', 'enabled': True, 'creator_ids': [creator['id']], 'count': 1,
+                   'rules': [{'kind': 'selected', 'quota': 1, 'limit': 10, 'days': 7,
+                              'items': [{'video_id': other_video['id'], 'weight': 1}]}]}
+        response = await self.client.post('/api/work/recommendations', json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        batch = (await self.client.get(f'/api/public/entry/{entry}/recommendations?placement=claim&exclude_video_id={video["id"]}')).json()
+        self.assertEqual([item['video_id'] for item in batch['items']], [other_video['id']])
+        self.assertFalse(batch['items'][0]['same_creator'])
+        target = (await self.client.get('/api/public/entry', params={'entry': batch['items'][0]['entry']})).json()
+        self.assertEqual(target['from_bvid'], other_video['bvid'])
+        event = {'event': 'recommendation_click', 'visitor_id': str(uuid4()), 'event_id': str(uuid4()),
+                 'device': 'pc', 'scheme_id': batch['scheme_id'], 'placement': 'claim',
+                 'recommendation_token': batch['recommendation_token']}
+        response = await self.client.post(f'/api/public/videos/{other_video["id"]}/events', json=event)
+        self.assertEqual(response.status_code, 200, response.text)
 
     async def test_claim_recovers_explicit_click_and_retry_is_idempotent(self):
         from datetime import datetime, timedelta

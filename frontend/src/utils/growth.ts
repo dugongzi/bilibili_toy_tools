@@ -20,6 +20,7 @@ export interface Analytics {
   triple_users: number; triple_total: number; identity_note: string; identity_available: boolean
 }
 export interface RecommendationRule {
+  quota?: number
   kind: 'latest' | 'hot' | 'selected'; probability: number; limit: number; days: number
   items: { video_id: string; weight: number }[]
 }
@@ -77,9 +78,13 @@ export function validateRecommendation(draft: RecommendationInput) {
   const integer = (value: number, min: number, max: number) => Number.isInteger(value) && value >= min && value <= max
   if (!draft.name.trim() || draft.name.trim().length > 200) errors.push('方案名称需为 1–200 个字符。')
   if (!draft.creator_ids.length || draft.creator_ids.length > 100 || new Set(draft.creator_ids).size !== draft.creator_ids.length) errors.push('请选择 1–100 位不重复的作者。')
-  if (!integer(draft.count, 1, 6)) errors.push('推荐数量需为 1–6 的整数。')
+  if (!integer(draft.count, 1, 12)) errors.push('推荐数量需为 1–12 的整数。')
   if (!draft.rules.length || draft.rules.length > 100) errors.push('规则数量需为 1–100。')
-  if (draft.rules.reduce((sum, rule) => sum + rule.probability, 0) !== 100) errors.push('规则概率之和必须为 100。')
+  const fixed = draft.rules.some(rule => rule.quota != null)
+  if (fixed) {
+    if (draft.rules.some(rule => !integer(rule.quota ?? -1, 0, 12))) errors.push('每条规则的固定名额需为 0–12 的整数。')
+    if (draft.rules.reduce((sum, rule) => sum + (rule.quota ?? 0), 0) !== draft.count) errors.push('固定名额合计必须等于推荐数量。')
+  } else if (draft.rules.reduce((sum, rule) => sum + rule.probability, 0) !== 100) errors.push('规则概率之和必须为 100。')
   for (const [index, rule] of draft.rules.entries()) {
     const prefix = `规则 ${index + 1}`
     if (!['latest', 'hot', 'selected'].includes(rule.kind)) errors.push(`${prefix}类型无效。`)

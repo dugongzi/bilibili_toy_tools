@@ -301,7 +301,8 @@ class RecommendationItem(Input):
 
 class RecommendationRule(Input):
     kind: Literal['latest', 'hot', 'selected']
-    probability: int = Field(ge=0, le=100, strict=True)
+    probability: int = Field(default=0, ge=0, le=100, strict=True)
+    quota: int | None = Field(default=None, ge=0, le=12, strict=True)
     limit: int = Field(ge=1, le=100, strict=True)
     days: Literal[1, 3, 7, 30, 90]
     items: list[RecommendationItem] = Field(default_factory=list, max_length=100)
@@ -311,12 +312,16 @@ class RecommendationInput(Input):
     name: Name
     enabled: bool
     creator_ids: list[UUID] = Field(min_length=1, max_length=100)
-    count: int = Field(ge=1, le=6, strict=True)
+    count: int = Field(ge=1, le=12, strict=True)
     rules: list[RecommendationRule] = Field(min_length=1, max_length=100)
 
     @model_validator(mode='after')
     def valid_probabilities(self):
-        if sum(rule.probability for rule in self.rules) != 100:
+        quotas = [rule.quota for rule in self.rules]
+        if any(quota is not None for quota in quotas):
+            if any(quota is None for quota in quotas) or sum(quotas) != self.count:
+                raise ValueError('每条规则必须设置固定名额，名额合计必须等于推荐数量')
+        elif sum(rule.probability for rule in self.rules) != 100:
             raise ValueError('规则概率之和必须为100')
         if len(set(self.creator_ids)) != len(self.creator_ids):
             raise ValueError('作者不可重复')

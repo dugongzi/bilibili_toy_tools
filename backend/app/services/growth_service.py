@@ -4,7 +4,7 @@ import random
 import secrets
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import delete, func, select, update
@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
 from app.models import (AnalyticsEvent, AnalyticsDaily, AnalyticsDailyVisitor, AnalyticsMaintenance,
-                        RecommendationBatch, TripleCredit, WorkVideo, VideoTask, utcnow)
+                        RecommendationBatch, TripleCredit, WorkCreator, WorkVideo, VideoTask, utcnow)
 
 EVENTS = ('page_view', 'claim_open', 'eligibility_pass', 'claim_success', 'download_click',
           'prompt_unlock', 'prompt_copy', 'skill_read', 'recommendation_impression', 'recommendation_click')
@@ -82,7 +82,9 @@ async def record_event(db, video, event, visitor=None, event_id=None, device='pc
 
 async def validate_recommendation(db, video, payload):
     batch = await db.get(RecommendationBatch, payload.recommendation_token or '')
-    if (batch is None or batch.expires_at < utcnow() or batch.creator_id != video.creator_id
+    source_creator = await db.get(WorkCreator, batch.creator_id) if batch else None
+    if (batch is None or batch.expires_at < utcnow() or source_creator is None
+            or source_creator.user_id != video.user_id
             or batch.scheme_id != payload.scheme_id or batch.placement != payload.placement
             or str(video.id) not in batch.candidates):
         raise HTTPException(422, '推荐令牌无效、已过期或与视频及展示位置不匹配')
@@ -209,6 +211,8 @@ async def claim_counts(db, videos, days):
 
 def sample_recommendations(rules, pools, count, rng=None):
     rng = rng or random.SystemRandom()
+    if all(rule.get('quota') is not None for rule in rules):
+        return sample_quota_recommendations(rules, pools, count, rng)
     chosen, used = [], set()
     while len(chosen) < count:
         available = [(rule, [item for item in pool if item['video_id'] not in used]) for rule, pool in zip(rules, pools)
@@ -223,8 +227,58 @@ def sample_recommendations(rules, pools, count, rng=None):
     return chosen
 
 
+def sample_quota_recommendations(rules, pools, count, rng):
+    # Match each requested slot to a unique video. Reassignment lets overlapping
+    # pools satisfy their quotas whenever there are enough distinct candidates.
+    candidates = []
+    for rule, pool in zip(rules, pools):
+        remaining = list(pool)
+        ordered = []
+        while remaining:
+            item = rng.choices(remaining, weights=[item.get('weight', 1) for item in remaining], k=1)[0]
+            ordered.append(item)
+            remaining.remove(item)
+        candidates.append(ordered)
+    slots = [index for index, rule in enumerate(rules) for _ in range(rule['quota'])]
+    assigned, owners = {}, {}
+
+    def assign(slot, seen):
+        for item in candidates[slots[slot]]:
+            identity = item['video_id']
+            if identity in seen:
+                continue
+            seen.add(identity)
+            previous = owners.get(identity)
+            if previous is None or assign(previous, seen):
+                owners[identity] = slot
+                assigned[slot] = item
+                return True
+        return False
+
+    for slot in sorted(range(len(slots)), key=lambda slot: len(candidates[slots[slot]])):
+        assign(slot, set())
+    chosen = [{**{k: v for k, v in assigned[slot].items() if k != 'weight'},
+               'rule': rules[slots[slot]]['kind']} for slot in sorted(assigned)]
+    # Fill unavailable slots from the other enabled pools, preserving deduplication.
+    for index, rule in enumerate(rules):
+        if not rule['quota']:
+            continue
+        for item in candidates[index]:
+            if len(chosen) >= count:
+                return chosen
+            if item['video_id'] not in owners:
+                owners[item['video_id']] = -1
+                chosen.append({**{k: v for k, v in item.items() if k != 'weight'}, 'rule': rule['kind']})
+    return chosen
+
+
 async def recommend(db, creator, scheme, exclude):
     videos = [video for video in await resource_videos(db, creator) if video.id != exclude]
+    specified_ids = {UUID(item['video_id']) for rule in scheme.rules if rule['kind'] == 'selected' for item in rule['items']}
+    specified = list((await db.scalars(select(WorkVideo).where(
+        WorkVideo.user_id == creator.user_id, WorkVideo.id.in_(specified_ids),
+        select(VideoTask.id).where(VideoTask.video_id == WorkVideo.id).exists(),
+        WorkVideo.id != exclude if exclude else True))).all()) if specified_ids else []
     pools = []
     for rule in scheme.rules:
         if rule['kind'] == 'latest':
@@ -236,10 +290,31 @@ async def recommend(db, creator, scheme, exclude):
             weights = {}
         else:
             weights = {item['video_id']: item['weight'] for item in rule['items']}
-            selected = [v for v in videos if str(v.id) in weights]
+            selected = [v for v in specified if str(v.id) in weights]
         pools.append([{'video_id': str(v.id), 'bvid': v.bvid, 'title': v.title, 'cover_url': v.cover_url,
                        'weight': weights.get(str(v.id), 1)} for v in selected])
-    return sample_recommendations(scheme.rules, pools, scheme.count)
+    items = sample_recommendations(scheme.rules, pools, scheme.count)
+    used = {item['video_id'] for item in items}
+    # Configured rules take priority. Fill remaining places from this author's
+    # other claimable resources, newest first, including for legacy schemes.
+    for video in videos:
+        if len(items) >= scheme.count:
+            break
+        if str(video.id) in used:
+            continue
+        items.append({'video_id': str(video.id), 'bvid': video.bvid, 'title': video.title,
+                      'cover_url': video.cover_url, 'rule': 'latest'})
+        used.add(str(video.id))
+    from app.api.routes import public_resource
+    from app.services.resource_entry_service import create_entry
+    by_id = {str(video.id): video for video in [*videos, *specified]}
+    for item in items:
+        video = by_id[item['video_id']]
+        item.update(public_resource(video))
+        item['same_creator'] = video.creator_id == creator.id
+        if not item['same_creator']:
+            item['entry'] = await create_entry(video, db)
+    return items
 
 
 async def recommendation_batch(db, creator, scheme, items, placement):

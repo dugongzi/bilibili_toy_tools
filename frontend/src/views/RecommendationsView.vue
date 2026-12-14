@@ -13,7 +13,7 @@ const editing = ref<RecommendationScheme | null>(null)
 const deleting = ref<RecommendationScheme | null>(null)
 const labels = { latest: '最新视频', hot: '最火视频（领取排行）', selected: '指定视频' }
 const conflicts = computed(() => draft.value ? recommendationConflicts(draft.value, schemes.value, editing.value?.id) : [])
-const probability = computed(() => draft.value?.rules.reduce((sum, rule) => sum + rule.probability, 0) ?? 0)
+const quotaTotal = computed(() => draft.value?.rules.reduce((sum, rule) => sum + (rule.quota ?? 0), 0) ?? 0)
 async function loadSchemes() { schemes.value = (await request<{ items: RecommendationScheme[] }>('/work/recommendations')).items }
 async function refresh() {
   if (busy.value) return
@@ -26,13 +26,25 @@ async function refresh() {
 function open(scheme?: RecommendationScheme) {
   editing.value = scheme ?? null
   draft.value = scheme ? JSON.parse(JSON.stringify({ name: scheme.name, enabled: scheme.enabled, creator_ids: scheme.creator_ids, count: scheme.count, rules: scheme.rules })) : {
-    name: '', enabled: true, creator_ids: [], count: 3,
-    rules: [{ kind: 'latest', probability: 100, limit: 10, days: 7, items: [] }],
+    name: '', enabled: true, creator_ids: [], count: 6,
+    rules: [{ kind: 'latest', probability: 0, quota: 2, limit: 10, days: 7, items: [] },
+      { kind: 'hot', probability: 0, quota: 2, limit: 10, days: 7, items: [] },
+      { kind: 'selected', probability: 0, quota: 2, limit: 10, days: 7, items: [] }],
+  }
+  if (draft.value && draft.value.rules.some(rule => rule.quota == null)) {
+    const value = draft.value
+    const amounts = value.rules.map(rule => value.count * rule.probability / 100)
+    const quotas = amounts.map(Math.floor)
+    const remaining = value.count - quotas.reduce((sum, quota) => sum + quota, 0)
+    amounts.map((amount, index) => ({index, remainder: amount - quotas[index]!}))
+      .sort((a, b) => b.remainder - a.remainder).slice(0, remaining)
+      .forEach(({index}) => { quotas[index] = quotas[index]! + 1 })
+    value.rules.forEach((rule, index) => { rule.quota = quotas[index]! })
   }
   error.value = ''
   notice.value = ''
 }
-function addRule() { draft.value?.rules.push({ kind: 'latest', probability: 0, limit: 10, days: 7, items: [] }) }
+function addRule() { draft.value?.rules.push({ kind: 'latest', probability: 0, quota: 0, limit: 10, days: 7, items: [] }) }
 function setKind(rule: RecommendationRule) { if (rule.kind !== 'selected') rule.items = [] }
 async function save() {
   if (!draft.value || busy.value) return
@@ -81,19 +93,19 @@ onMounted(() => { void refresh() })
   <div class="recommendations-page">
     <header><div><h1>推荐方案</h1><p>为多位作者配置推荐规则，同一作者最多启用一个方案。</p></div><div class="actions"><button :disabled="busy || loading" @click="refresh">刷新数据</button><button :disabled="busy || loading" @click="open()">新建方案</button></div></header>
     <p v-if="busy" role="status">正在处理…</p><p v-if="error || loadError" class="error" role="alert">{{ error || loadError }}</p><p v-if="notice" role="status">{{ notice }}</p>
-    <section class="panel"><p v-if="!busy && !schemes.length">暂无推荐方案。</p><div class="table-wrap"><table v-if="schemes.length"><thead><tr><th>名称</th><th>状态</th><th>作者</th><th>数量 / 规则</th><th>操作</th></tr></thead><tbody><tr v-for="scheme in schemes" :key="scheme.id"><td>{{ scheme.name }}</td><td>{{ scheme.enabled ? '启用' : '停用' }}</td><td>{{ scheme.creator_ids.map(id => creators.find(creator => creator.id === id)?.name ?? '已删除作者').join('、') }}</td><td>{{ scheme.count }} 条 · {{ scheme.rules.map(rule => `${labels[rule.kind]} ${rule.probability}%`).join(' / ') }}</td><td><div class="actions"><button :disabled="busy" @click="open(scheme)">编辑</button><button class="danger" :disabled="busy" @click="deleting = scheme; error = ''">删除</button></div></td></tr></tbody></table></div></section>
+    <section class="panel"><p v-if="!busy && !schemes.length">暂无推荐方案。</p><div class="table-wrap"><table v-if="schemes.length"><thead><tr><th>名称</th><th>状态</th><th>作者</th><th>数量 / 规则</th><th>操作</th></tr></thead><tbody><tr v-for="scheme in schemes" :key="scheme.id"><td>{{ scheme.name }}</td><td>{{ scheme.enabled ? '启用' : '停用' }}</td><td>{{ scheme.creator_ids.map(id => creators.find(creator => creator.id === id)?.name ?? '已删除作者').join('、') }}</td><td>{{ scheme.count }} 条 · {{ scheme.rules.map(rule => `${labels[rule.kind]} ${rule.quota != null ? `${rule.quota} 个` : `${rule.probability}%（旧方案）`}`).join(' / ') }}</td><td><div class="actions"><button :disabled="busy" @click="open(scheme)">编辑</button><button class="danger" :disabled="busy" @click="deleting = scheme; error = ''">删除</button></div></td></tr></tbody></table></div></section>
     <section v-if="draft" class="panel" aria-labelledby="editor-title">
       <h2 id="editor-title">{{ editing ? '编辑推荐方案' : '新建推荐方案' }}</h2>
       <form @submit.prevent="save"><fieldset :disabled="busy || loading" class="editor">
         <label>名称<input v-model="draft.name" maxlength="200" required></label>
         <label class="check"><input v-model="draft.enabled" type="checkbox">启用方案</label>
         <fieldset class="authors"><legend>作者（可多选，最多 100 位）</legend><label v-for="creator in creators" :key="creator.id" class="check"><input v-model="draft.creator_ids" type="checkbox" :value="creator.id">{{ creator.name }}（{{ creator.uid }}）</label><p v-if="!creators.length">暂无作者，请先导入作者。</p><label v-for="id in draft.creator_ids.filter(id => !creators.some(creator => creator.id === id))" :key="id" class="check error"><input v-model="draft.creator_ids" type="checkbox" :value="id">已删除作者 {{ id }}，请取消勾选</label></fieldset>
-        <label>推荐数量（1–6）<input v-model.number="draft.count" type="number" min="1" max="6" step="1" required></label>
-        <p :class="probability === 100 ? '' : 'error'">规则概率合计 {{ probability }}%，必须为 100%。</p>
+        <label>推荐数量（1–12）<input v-model.number="draft.count" type="number" min="1" max="12" step="1" required></label>
+        <p :class="quotaTotal === draft.count ? '' : 'error'">固定名额合计 {{ quotaTotal }} 个，需等于每批推荐数量 {{ draft.count }} 个。旧概率方案在编辑时按比例转换为固定名额，保存后生效。</p>
         <p v-if="conflicts.length" class="error" role="alert">启用冲突 · {{ conflicts.map(scheme => scheme.name).join('、') }} 已覆盖所选作者。请修改作者或先停用冲突方案。</p>
         <fieldset v-for="(rule, index) in draft.rules" :key="index" class="rule"><legend>规则 {{ index + 1 }}</legend>
           <label>类型<select v-model="rule.kind" @change="setKind(rule)"><option v-for="(label, key) in labels" :key="key" :value="key">{{ label }}</option></select></label>
-          <label>概率（%）<input v-model.number="rule.probability" type="number" min="0" max="100" step="1" required></label>
+          <label>每批固定名额（0 表示停用该规则）<input v-model.number="rule.quota" type="number" min="0" :max="draft.count" step="1" required></label>
           <label>候选数量（1–100）<input v-model.number="rule.limit" type="number" min="1" max="100" step="1" required></label>
           <label v-if="rule.kind === 'hot'">领取排行天数<select v-model.number="rule.days"><option v-for="day in [1, 3, 7, 30, 90]" :key="day" :value="day">{{ day }} 天</option></select></label>
           <template v-if="rule.kind === 'selected'">
@@ -102,15 +114,15 @@ onMounted(() => { void refresh() })
               <label>权重（1–100）<input v-model.number="item.weight" type="number" min="1" max="100" step="1" required></label><button type="button" class="danger" @click="rule.items.splice(itemIndex, 1)">移除视频</button>
             </div>
             <button type="button" :disabled="rule.items.length >= 100" @click="rule.items.push({ video_id: '', weight: 1 })">添加指定视频</button>
-            <p>指定视频仅在其所属作者的资源页展示，且需已配置任务。权重影响规则内抽取概率。</p>
+            <p>指定视频支持同一工作空间内的所有作者，且需已配置任务。跨作者推荐会进入对应作者的资源页。权重影响规则内抽取顺序。</p>
             <p v-if="!rule.items.length" class="warning">当前指定视频池为空，此规则不会产生推荐。</p>
           </template>
           <button type="button" class="danger" :disabled="draft.rules.length <= 1" @click="draft.rules.splice(index, 1)">删除规则</button>
         </fieldset>
-        <p>最火按领取人数排序。候选池为空时由其他有效规则补足，视频去重，候选不足时实际数量可能减少。</p>
+        <p>最新与最火从当前资源页作者的视频中选择，最火按所选天数的领取人数排序。各规则先满足固定名额，全批视频去重。候选不足时先由其他已启用规则补足，仍有空位则自动补入当前作者其他已配置任务的视频，按最新优先排列。排除当前领取视频，总候选不足时实际数量会减少。</p>
         <button type="button" :disabled="draft.rules.length >= 100" @click="addRule">添加规则</button>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <div class="actions"><button type="button" @click="draft = null">取消</button><button v-if="editing" type="button" @click="reloadEditor">刷新并重新编辑</button><button type="submit" :disabled="probability !== 100 || !!conflicts.length">保存方案</button></div>
+        <div class="actions"><button type="button" @click="draft = null">取消</button><button v-if="editing" type="button" @click="reloadEditor">刷新并重新编辑</button><button type="submit" :disabled="quotaTotal !== draft.count || !!conflicts.length">保存方案</button></div>
       </fieldset></form>
     </section>
     <div v-if="deleting" class="overlay"><section class="panel confirm" role="dialog" aria-modal="true" aria-labelledby="delete-title"><h2 id="delete-title">删除推荐方案</h2><p>确认删除“{{ deleting.name }}”？此操作无法撤销。</p><p v-if="error" class="error" role="alert">{{ error }}</p><div class="actions"><button :disabled="busy" @click="deleting = null">取消</button><button class="danger" :disabled="busy" @click="remove">确认删除</button></div></section></div>

@@ -92,10 +92,23 @@ test('recommendation validates probabilities and integer bounds matching API', (
   draft.rules[0]!.probability = 99
   assert.match(validateRecommendation(draft).join(' '), /100/)
   draft.rules[0]!.probability = 100
-  draft.count = 7
+  draft.count = 12
+  assert.doesNotMatch(validateRecommendation(draft).join(' '), /推荐数量/)
+  draft.count = 13
   draft.rules[0]!.items[0]!.weight = 0.5
   assert.match(validateRecommendation(draft).join(' '), /数量/)
   assert.match(validateRecommendation(draft).join(' '), /权重/)
+})
+
+test('fixed quotas must be integers and add up to the batch size', () => {
+  const draft = valid()
+  draft.rules[0]!.quota = 3
+  draft.rules[0]!.probability = 0
+  assert.deepEqual(validateRecommendation(draft), [])
+  draft.rules[0]!.quota = 2
+  assert.match(validateRecommendation(draft).join(' '), /名额合计/)
+  draft.rules[0]!.quota = 1.5
+  assert.match(validateRecommendation(draft).join(' '), /整数/)
 })
 
 test('recommendation rejects duplicate authors and selected videos', () => {
