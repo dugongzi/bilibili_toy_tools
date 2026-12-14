@@ -374,43 +374,39 @@ async def write_synced_videos(space, identity, version, request, db, videos):
     return {**result, 'synced_count': len(videos)}
 
 
-async def public_creator_data(creator, db):
-    video_rows = (await db.execute(
-        select(WorkVideo, VideoTask)
-        .join(VideoTask, VideoTask.video_id == WorkVideo.id)
-        .where(WorkVideo.creator_id == creator.id, WorkVideo.user_id == creator.user_id)
-        .order_by(WorkVideo.published_at.desc(), WorkVideo.id, VideoTask.position, VideoTask.id)
-    )).all()
-    videos = []
-    by_video_id = {}
-    for video, task in video_rows:
-        key = str(video.id)
-        if key not in by_video_id:
-            item = {
-                'id': key,
-                'bvid': video.bvid,
-                'title': video.title,
-                'description': video.description,
-                'cover_url': video.cover_url,
-                'published_at': video.published_at,
-                'views': video.views,
-                'duration': video.duration,
-                'categories': [category.name for category in video.categories],
-            }
-            by_video_id[key] = item
-            videos.append(item)
+def public_resource(video):
+    return {'id': str(video.id), 'bvid': video.bvid, 'title': video.title,
+            'description': video.description, 'cover_url': video.cover_url,
+            'published_at': video.published_at, 'views': video.views,
+            'duration': video.duration, 'categories': [category.name for category in video.categories]}
 
+
+async def public_creator_data(creator, db, page=1, page_size=6, search='', category=''):
+    conditions = [WorkVideo.creator_id == creator.id, WorkVideo.user_id == creator.user_id,
+                  select(VideoTask.id).where(VideoTask.video_id == WorkVideo.id).exists()]
+    all_total = await db.scalar(select(func.count()).select_from(WorkVideo).where(*conditions))
+    categories = list((await db.scalars(
+        select(WorkVideoCategory.name).select_from(WorkVideo).join(WorkVideo.categories)
+        .where(*conditions).distinct().order_by(WorkVideoCategory.name))).all())
+    keyword = search.strip()
+    if keyword:
+        conditions.append(or_(WorkVideo.title.icontains(keyword, autoescape=True),
+                              WorkVideo.description.icontains(keyword, autoescape=True),
+                              WorkVideo.bvid.icontains(keyword, autoescape=True),
+                              WorkVideo.categories.any(WorkVideoCategory.name.icontains(keyword, autoescape=True))))
+    if category:
+        conditions.append(WorkVideo.categories.any(WorkVideoCategory.name == category))
+    total = await db.scalar(select(func.count()).select_from(WorkVideo).where(*conditions))
+    page = min(page, max(1, (total + page_size - 1) // page_size))
+    rows = (await db.scalars(select(WorkVideo).where(*conditions)
+        .order_by(WorkVideo.published_at.desc(), WorkVideo.id)
+        .offset((page - 1) * page_size).limit(page_size))).all()
     promo, _ = await read_qwen_config(db, creator.user_id)
-    return {
-        'promo': promo,
-        'creator': {
-            'uid': creator.uid,
-            'name': creator.name,
-            'avatar_url': creator.avatar_url,
-            'signature': creator.signature,
-        },
-        'videos': videos,
-    }
+    return {'promo': promo, 'creator': {'uid': creator.uid, 'name': creator.name,
+            'avatar_url': creator.avatar_url, 'signature': creator.signature},
+            'videos': [public_resource(video) for video in rows],
+            'page': page, 'page_size': page_size, 'total': total,
+            'all_total': all_total, 'categories': categories}
 
 
 @router.post('/api/work/videos/{video_id}/resource-link')
@@ -422,7 +418,11 @@ async def create_resource_link(video_id: UUID, actor: Actor, db: DB):
 
 
 @router.get('/api/public/entry')
-async def public_entry(db: DB, entry: Annotated[str, Query(min_length=16, max_length=16)]):
+async def public_entry(db: DB, entry: Annotated[str, Query(min_length=16, max_length=16)],
+                       page: Page = 1, page_size: Size = 6,
+                       search: Annotated[str, Query(max_length=200)] = '',
+                       category: Annotated[str, Query(max_length=200)] = '',
+                       video_id: UUID | None = None):
     mapping = await resource_entry_service.parse_entry(entry, db)
     if mapping is None:
         raise HTTPException(404, '资源链接无效或已失效')
@@ -435,8 +435,16 @@ async def public_entry(db: DB, entry: Annotated[str, Query(min_length=16, max_le
     user = await db.get(User, video.user_id)
     if creator is None or user is None or not user.enabled:
         raise HTTPException(404, '资源链接对应的视频或作者已失效')
-    data = await public_creator_data(creator, db)
-    return {**data, 'from_bvid': video.bvid}
+    data = await public_creator_data(creator, db, page, page_size, search, category)
+    target_id = video_id or video.id
+    target = await db.scalar(select(WorkVideo).where(
+        WorkVideo.id == target_id, WorkVideo.creator_id == creator.id,
+        WorkVideo.user_id == creator.user_id,
+        select(VideoTask.id).where(VideoTask.video_id == WorkVideo.id).exists()))
+    if video_id and target is None:
+        raise HTTPException(404, '该作者的资源不存在或未配置任务')
+    return {**data, 'from_bvid': video.bvid,
+            'source_video': public_resource(target) if target else None}
 
 
 @router.get('/api/{space}/creators/{identity}')

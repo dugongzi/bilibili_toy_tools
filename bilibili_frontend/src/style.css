@@ -219,6 +219,17 @@ svg.icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentCol
 .load-more { display: flex; justify-content: center; padding: 30px 0 38px; }
 .load-more .button { min-width: 190px; background: var(--yellow); }
 .load-more p { font-size: 12px; color: var(--muted); background: #f5f8f9; padding: 0 10px; }
+.resource-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 28px 0 36px; }
+.resource-pagination .button { min-height: 40px; padding: 7px 12px; }
+.resource-pagination .page-number { min-width: 40px; }
+.resource-pagination .active { background: var(--yellow); }
+.resource-pagination .button:disabled { cursor: default; opacity: .4; box-shadow: none; }
+.resource-pagination .page-ellipsis { padding: 0 2px; color: var(--muted); }
+.search-box .search-submit { flex: none; padding: 6px 12px; border: 2px solid var(--ink); border-radius: 4px; background: var(--yellow); font-size: 12px; font-weight: 800; }
+@media (max-width: 440px) {
+  .resource-pagination { gap: 6px; }
+  .resource-pagination .button { min-width: 34px; min-height: 38px; padding: 6px 8px; font-size: 11px; }
+}
 .empty-state { padding: 55px 20px; text-align: center; background: white; border: var(--line); border-radius: 7px; box-shadow: 4px 4px var(--ink); }
 .empty-state > .icon { width: 36px; height: 36px; }
 .empty-state h3 { font-size: 19px; font-weight: 850; margin: 12px 0; }

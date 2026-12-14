@@ -1,0 +1,72 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import ts from 'typescript'
+
+const app = readFileSync(new URL('./App.vue', import.meta.url), 'utf8')
+const initialization = app.slice(app.indexOf('onMounted(async () => {'), app.indexOf('\nfunction formatDuration('))
+const compiled = ts.transpileModule(initialization, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText
+const first = {id: 'first', bvid: 'BV-first', cover_url: '', categories: []}
+const target = {id: 'target', bvid: 'BV-target', cover_url: '', categories: []}
+
+async function initialize({search = '?entry=Abcdef012345_-XY', videos = [first, target], fromBvid = target.bvid, status = 200, fail = false, localPreview = false} = {}) {
+  const state = Object.fromEntries(['creator', 'resources', 'promo', 'fromBvid', 'status', 'resourceTotal', 'allResourceTotal', 'resourceCategories', 'currentPage'].map(name => [name, {value: null}]))
+  const requests = [], events = [], opened = []
+  let mounted, sdkCalls = 0
+  const fetch = async url => {
+    requests.push(url)
+    if (fail) throw new Error('Network unavailable')
+    return {status, ok: status === 200, json: async () => ({creator: {uid: 1, avatar_url: ''}, videos, from_bvid: fromBvid})}
+  }
+  new Function('onMounted', 'window', 'fetch', 'creator', 'resources', 'promo', 'fromBvid', 'status', 'track', 'openModal', 'localPreview', 'ensureSdk', 'resourceTotal', 'allResourceTotal', 'resourceCategories', 'currentPage', compiled)(
+    callback => {mounted = callback}, {location: {search}}, fetch,
+    state.creator, state.resources, state.promo, state.fromBvid, state.status,
+    (...args) => events.push(args), resource => opened.push(resource), localPreview,
+    async () => {sdkCalls++},
+    state.resourceTotal, state.allResourceTotal, state.resourceCategories, state.currentPage,
+  )
+  await mounted()
+  return {state, requests, events, opened, sdkCalls}
+}
+
+test('entry 加载后按后端 from_bvid 自动打开对应资源，并保留访问与 SDK 初始化', async () => {
+  const result = await initialize()
+  assert.deepEqual(result.requests, ['/api/public/entry?entry=Abcdef012345_-XY'])
+  assert.equal(result.opened.length, 1)
+  assert.equal(result.opened[0].id, target.id)
+  assert.deepEqual(result.events, [['page_view', target.id]])
+  assert.equal(result.state.status.value, '')
+  assert.equal(result.sdkCalls, 1)
+})
+
+test('DEV 同样自动打开资源，保留现有 SDK 跳过行为', async () => {
+  const result = await initialize({localPreview: true})
+  assert.equal(result.opened[0].id, target.id)
+  assert.equal(result.sdkCalls, 0)
+})
+
+test('来源资源缺失、未配置任务或资源列表为空时不会误开其他资源', async () => {
+  for (const options of [{fromBvid: ''}, {fromBvid: 'BV-missing'}, {videos: [first]}, {videos: []}]) {
+    const result = await initialize(options)
+    assert.deepEqual(result.opened, [])
+    assert.deepEqual(result.events, options.videos?.length === 0 ? [] : [['page_view', first.id]])
+  }
+})
+
+test('入口参数缺失或格式错误时不请求数据也不弹窗', async () => {
+  for (const search of ['', '?entry=', '?entry=short', '?entry=abcdefghijklmnop%21']) {
+    const result = await initialize({search})
+    assert.deepEqual(result.requests, [])
+    assert.deepEqual(result.opened, [])
+    assert.ok(result.state.status.value)
+  }
+})
+
+test('入口失效、数据冲突、服务错误和网络失败保留错误提示，不弹窗', async () => {
+  for (const options of [{status: 400}, {status: 422}, {status: 404}, {status: 409}, {status: 500}, {fail: true}]) {
+    const result = await initialize(options)
+    assert.deepEqual(result.opened, [])
+    assert.deepEqual(result.events, [])
+    assert.ok(result.state.status.value)
+  }
+})

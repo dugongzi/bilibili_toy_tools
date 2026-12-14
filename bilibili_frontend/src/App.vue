@@ -43,7 +43,7 @@ type Promo = {
   modal_btn: string;
   os_text: string
 }
-type PublicData = { creator: Creator; videos: Resource[]; promo?: Promo; from_bvid?: string }
+type PublicData = { creator: Creator; videos: Resource[]; promo?: Promo; from_bvid?: string; source_video?: Resource | null; total: number; all_total: number; page: number; categories: string[] }
 type Task = {
   id: string;
   kind: 'qwen_office' | 'cloud_drive';
@@ -129,9 +129,20 @@ async function loadRanking() {
     if (version === rankingVersion) rankingStatus.value = '排行榜暂不可用，请重试。'
   }
 }
-watch(rankingDays, () => { void loadRanking() })
-function openRanked(item: RankingItem) {
-  const resource = resources.value.find(resource => resource.id === item.video_id)
+
+watch(rankingDays, () => {
+  void loadRanking()
+})
+
+async function openRanked(item: RankingItem) {
+  let resource = resources.value.find(resource => resource.id === item.video_id)
+  if (!resource) {
+    try {
+      const response = await fetch(`/api/public/entry?${new URLSearchParams({entry: entryId, video_id: item.video_id})}`, {signal: AbortSignal.timeout(15000)})
+      if (!response.ok) throw new Error()
+      resource = ((await response.json()) as PublicData).source_video || undefined
+    } catch { rankingStatus.value = '该资源暂时无法打开，请重试。'; return }
+  }
   if (resource) {
     closeRanking()
     openModal(resource)
@@ -203,14 +214,72 @@ const fromBvid = ref('')
 const resources = ref<Resource[]>([])
 const status = ref('正在加载作者和资源…')
 const search = ref('')
+const submittedSearch = ref('')
 const category = ref('全部资源')
-const limit = ref(6)
-const categories = computed(() => ['全部资源', ...new Set(resources.value.flatMap(item => item.categories).filter(name => name && name !== '全部资源'))])
-const matches = computed(() => resources.value.filter(item => (category.value === '全部资源' || item.categories.includes(category.value)) && `${item.title} ${item.description} ${item.categories.join(' ')}`.toLowerCase().includes(search.value.trim().toLowerCase())).sort((a, b) => String(b.published_at ?? '').localeCompare(String(a.published_at ?? ''))))
-const visibleResources = computed(() => matches.value.slice(0, limit.value))
-watch([category, search], () => {
-  limit.value = 6
+const pageSize = 6
+const currentPage = ref(1)
+const resourceTotal = ref(0)
+const allResourceTotal = ref(0)
+const resourceCategories = ref<string[]>([])
+const libraryLoading = ref(false)
+const libraryError = ref('')
+let libraryRequest = 0
+const categories = computed(() => ['全部资源', ...resourceCategories.value.filter(name => name && name !== '全部资源')])
+const totalPages = computed(() => Math.max(1, Math.ceil(resourceTotal.value / pageSize)))
+const visibleResources = computed(() => resources.value)
+const visiblePages = computed(() => {
+  const start = Math.max(1, Math.min(currentPage.value - 2, totalPages.value - 4))
+  return Array.from({length: Math.min(5, totalPages.value)}, (_, index) => start + index)
 })
+function submitSearch() {
+  submittedSearch.value = search.value.trim()
+  currentPage.value = 1
+  resources.value = []
+  void loadLibrary()
+}
+function selectCategory(value: string) {
+  category.value = value
+  currentPage.value = 1
+  resources.value = []
+  void loadLibrary()
+}
+function resetLibrary() {
+  search.value = ''
+  submittedSearch.value = ''
+  category.value = '全部资源'
+  currentPage.value = 1
+  resources.value = []
+  void loadLibrary()
+}
+onBeforeUnmount(() => { ++libraryRequest })
+async function loadLibrary() {
+  const version = ++libraryRequest
+  libraryLoading.value = true
+  libraryError.value = ''
+  const query = new URLSearchParams({entry: entryId, page: String(currentPage.value), page_size: String(pageSize), search: submittedSearch.value})
+  if (category.value !== '全部资源') query.set('category', category.value)
+  try {
+    const response = await fetch(`/api/public/entry?${query}`, {signal: AbortSignal.timeout(15000)})
+    if (!response.ok) throw new Error()
+    const data = await response.json() as PublicData
+    if (version !== libraryRequest) return
+    resources.value = data.videos
+    resourceTotal.value = data.total
+    allResourceTotal.value = data.all_total
+    resourceCategories.value = data.categories
+    currentPage.value = data.page
+  } catch {
+    if (version === libraryRequest) { resources.value = []; libraryError.value = '资源列表加载失败，请重试。' }
+  } finally {
+    if (version === libraryRequest) libraryLoading.value = false
+  }
+}
+function changePage(page: number) {
+  currentPage.value = Math.max(1, Math.min(page, totalPages.value))
+  resources.value = []
+  void loadLibrary()
+  void nextTick(() => document.getElementById('library')?.scrollIntoView({block: 'start'}))
+}
 
 onMounted(async () => {
   const parameters = new URLSearchParams(window.location.search)
@@ -247,11 +316,17 @@ onMounted(async () => {
     const secureBilibiliImage = (url: string) => url.replace(/^http:\/\/(i\d+\.hdslb\.com)\//i, 'https://$1/')
     creator.value = {...data.creator, avatar_url: secureBilibiliImage(data.creator.avatar_url)}
     resources.value = data.videos.map(video => ({...video, cover_url: secureBilibiliImage(video.cover_url)}))
+    resourceTotal.value = data.total
+    allResourceTotal.value = data.all_total
+    resourceCategories.value = data.categories
+    currentPage.value = data.page
     promo.value = data.promo || null
     fromBvid.value = data.from_bvid || ''
     status.value = ''
-    const source = resources.value.find(resource => resource.bvid === fromBvid.value) || resources.value[0]
+    const entryResource = data.source_video || resources.value.find(resource => resource.bvid === fromBvid.value)
+    const source = entryResource || resources.value[0]
     if (source) track('page_view', source.id)
+    if (entryResource) openModal(entryResource)
 
     if (!localPreview) void ensureSdk().catch(() => {})
   } catch {
@@ -678,7 +753,7 @@ onBeforeUnmount(() => {
           <button v-if="creator" class="text-link" @click="goBilibili('space', String(creator.uid))">+ 去 UP 主主页
           </button>
           <div v-if="creator" class="hero-counts"><span><strong>{{
-              resources.length
+              allResourceTotal
             }}</strong> 个视频</span><span><strong>{{ categories.length - 1 }}</strong> 个分类</span></div>
         </div>
       </div>
@@ -754,31 +829,32 @@ onBeforeUnmount(() => {
       <div class="section-heading">
         <div>
           <div class="section-kicker">{{ creator ? `${creator.name}的资源库` : '作者资源库' }}</div>
-          <h2>最新收录 <span v-if="creator">{{ resources.length }} 个视频</span></h2>
+          <h2>最新收录 <span v-if="creator">{{ allResourceTotal }} 个视频</span></h2>
           <p>浏览视频与公开资源介绍。</p></div>
-        <label v-if="creator" class="search-box">
+        <div v-if="creator" class="search-box">
           <svg class="icon">
             <use href="#i-search"/>
           </svg>
-          <input v-model="search" placeholder="搜索工具、教程或关键词" aria-label="搜索资源"/>
-          <button v-if="search" class="icon-button" aria-label="清空搜索" @click="search = ''">
+          <input v-model="search" maxlength="200" placeholder="搜索工具、教程或关键词" aria-label="搜索资源"/>
+          <button v-if="search || submittedSearch" type="button" class="icon-button" aria-label="清空搜索" @click="search = ''; submitSearch()">
             <svg class="icon">
               <use href="#i-close"/>
             </svg>
           </button>
-          <kbd v-else>搜索</kbd></label></div>
+          <button type="button" class="search-submit" @click="submitSearch">搜索</button></div></div>
       <div v-if="status" class="empty-state" role="status"><h3>{{ status }}</h3></div>
       <template v-else-if="creator">
         <div class="filter-row">
           <div class="category-tabs" aria-label="资源分类">
             <button v-for="item in categories" :key="item" :class="{ active: category === item }"
-                    :aria-pressed="category === item" @click="category = item">{{ item }}<span
-                v-if="item === '全部资源'">{{ resources.length }}</span></button>
+                    :aria-pressed="category === item" @click="selectCategory(item)">{{ item }}<span
+                v-if="item === '全部资源'">{{ allResourceTotal }}</span></button>
           </div>
         </div>
-        <p v-if="fromBvid" class="results-note">本次分享来源 {{ fromBvid }}。链接可转发，来源标记不代表访问者身份。</p>
-        <p class="results-note" aria-live="polite">共 {{ matches.length }} 个视频</p>
-        <div v-if="visibleResources.length" class="resource-grid">
+        <p v-if="!libraryLoading && !libraryError" class="results-note" aria-live="polite">共 {{ resourceTotal }} 个资源<span v-if="resourceTotal">第 {{ currentPage }} / {{ totalPages }} 页 · 每页 {{ pageSize }} 个</span></p>
+        <p v-if="libraryLoading" class="helper" role="status">正在加载资源…</p>
+        <p v-else-if="libraryError" class="helper" role="alert">{{ libraryError }} <button class="text-link" @click="loadLibrary">重试</button></p>
+        <div v-else-if="visibleResources.length" class="resource-grid">
           <article v-for="(item, index) in visibleResources" :key="item.id" class="resource-card" role="link"
                    tabindex="0" :aria-label="`观看视频：${item.title}`" @click="goBilibili('video', item.bvid)"
                    @keydown.enter.self.prevent="goBilibili('video', item.bvid)">
@@ -818,14 +894,24 @@ onBeforeUnmount(() => {
           <svg class="icon">
             <use href="#i-search"/>
           </svg>
-          <h3>{{ resources.length ? '暂时没有找到相关资源' : '该作者暂无公开视频资源' }}</h3>
-          <p v-if="resources.length">换个关键词，或看看其他分类吧。</p>
-          <button v-if="resources.length" class="button" @click="search = ''; category = '全部资源'">查看全部资源
+          <h3>{{ allResourceTotal ? '暂时没有找到相关资源' : '该作者暂无公开视频资源' }}</h3>
+          <p v-if="allResourceTotal">换个关键词，或看看其他分类吧。</p>
+          <button v-if="allResourceTotal" class="button" @click="resetLibrary">查看全部资源
           </button>
         </div>
-        <div v-if="matches.length" class="load-more">
-          <button v-if="limit < matches.length" class="button" @click="limit += 6">展开更多资源 <span>↓</span></button>
-          <p v-else>已经看到全部啦</p></div>
+        <nav v-if="resourceTotal && !libraryLoading && !libraryError" class="resource-pagination" aria-label="资源列表分页">
+          <button class="button" :disabled="currentPage === 1" @click="changePage(currentPage - 1)">上一页</button>
+          <template v-if="(visiblePages[0] ?? 1) > 1">
+            <button class="button page-number" aria-label="第 1 页" @click="changePage(1)">1</button>
+            <span v-if="(visiblePages[0] ?? 1) > 2" class="page-ellipsis" aria-hidden="true">…</span>
+          </template>
+          <button v-for="page in visiblePages" :key="page" class="button page-number" :class="{active: currentPage === page}" :aria-label="`第 ${page} 页`" :aria-current="currentPage === page ? 'page' : undefined" @click="changePage(page)">{{ page }}</button>
+          <template v-if="(visiblePages[visiblePages.length - 1] ?? totalPages) < totalPages">
+            <span v-if="(visiblePages[visiblePages.length - 1] ?? totalPages) < totalPages - 1" class="page-ellipsis" aria-hidden="true">…</span>
+            <button class="button page-number" :aria-label="`第 ${totalPages} 页`" @click="changePage(totalPages)">{{ totalPages }}</button>
+          </template>
+          <button class="button" :disabled="currentPage === totalPages" @click="changePage(currentPage + 1)">下一页</button>
+        </nav>
       </template>
     </section>
     <section v-if="creator" class="creator-strip"><img v-if="creator.avatar_url" class="creator-avatar"
@@ -850,10 +936,17 @@ onBeforeUnmount(() => {
         <div class="category-tabs" aria-label="排行榜时间范围">
           <button v-for="days in [1, 3, 7, 30, 90]" :key="days" :class="{active: rankingDays === days}" :aria-pressed="rankingDays === days" @click="rankingDays = days">近 {{ days }} 天</button>
         </div>
-        <p v-if="rankingStatus" class="helper" role="status">{{ rankingStatus }} <button class="text-link" @click="loadRanking">重试</button></p>
-        <ol v-else class="ranking-list"><li v-for="(item, index) in ranking.slice(0, 10)" :key="item.video_id">
-          <button :disabled="!resources.some(resource => resource.id === item.video_id)" @click="openRanked(item)"><span class="ranking-number">{{ index + 1 }}</span><strong>{{ item.title }}</strong><span>{{ item.claims }} 人领取</span></button>
-        </li></ol>
+        <p v-if="rankingStatus" class="helper" role="status">{{ rankingStatus }}
+          <button class="text-link" @click="loadRanking">重试</button>
+        </p>
+        <ol v-else class="ranking-list">
+          <li v-for="(item, index) in ranking.slice(0, 10)" :key="item.video_id">
+            <button @click="openRanked(item)">
+              <span class="ranking-number">{{ index + 1 }}</span><strong>{{ item.title }}</strong><span>{{
+                item.claims
+              }} 人领取</span></button>
+          </li>
+        </ol>
         <p class="helper">按所选时间范围内的领取人数排序，同一访客领取同一视频只计一次。</p>
       </section>
     </div>

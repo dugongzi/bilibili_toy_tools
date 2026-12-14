@@ -53,6 +53,27 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         await self.switch_user()
         self.assertEqual((await self.client.get('/api/work/analytics')).json()['totals']['claim_success']['count'], 0)
 
+    async def test_public_resource_pagination_and_search(self):
+        creator, video = await self.resource()
+        second = await self.create_video(creator, 'work')
+        response = await self.client.post(f'/api/work/videos/{second["id"]}/tasks', json={'kind': 'cloud_drive', 'title': 'Second'})
+        self.assertEqual(response.status_code, 200, response.text)
+        entry = (await self.client.post(f'/api/work/videos/{video["id"]}/resource-link')).json()['url'].split('entry=')[1]
+        pages = []
+        for page in [1, 2]:
+            response = await self.client.get('/api/public/entry', params={'entry': entry, 'page': page, 'page_size': 1})
+            self.assertEqual(response.status_code, 200, response.text)
+            data = response.json()
+            self.assertEqual(data['total'], 2)
+            self.assertEqual(data['source_video']['id'], video['id'])
+            self.assertEqual(len(data['videos']), 1)
+            pages.append(data['videos'][0]['id'])
+        self.assertEqual(set(pages), {video['id'], second['id']})
+        result = (await self.client.get('/api/public/entry', params={'entry': entry, 'search': second['bvid'], 'page_size': 1})).json()
+        self.assertEqual(result['total'], 1)
+        self.assertEqual(result['videos'][0]['id'], second['id'])
+        self.assertEqual(result['all_total'], 2)
+
     async def test_recommendations_validation_and_public_scope(self):
         creator, video = await self.resource()
         other, other_video = await self.resource()
