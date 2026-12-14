@@ -5,8 +5,8 @@ import { errorMessage, loadWorkData, loading } from '../utils/demo'
 import { batchImportIds, mergeBatchResults, type BatchItem } from '../utils/growth'
 
 const emit = defineEmits<{ busy: [value: boolean] }>()
-defineProps<{ disabled?: boolean }>()
-const opened = ref(false)
+const props = defineProps<{ disabled?: boolean; embedded?: boolean }>()
+const opened = ref(props.embedded ?? false)
 const text = ref('')
 const rows = ref<BatchItem[]>([])
 const selected = ref<string[]>([])
@@ -59,8 +59,8 @@ async function run(ids: string[], mode: 'preview' | 'import') {
 </script>
 
 <template>
-  <section class="batch-panel" aria-label="批量 BV 导入">
-    <header><div><h2>批量 BV 导入</h2><p>粘贴文本，预览后勾选确认导入，最多 100 个唯一 BV 号。</p></div><button type="button" :disabled="busy || disabled || loading" :aria-expanded="opened" @click="opened = !opened">{{ opened ? '收起面板' : '展开批量导入' }}</button></header>
+  <section class="batch-panel" :class="{ embedded }" aria-label="批量 BV 导入">
+    <header><div><h2 v-if="!embedded">批量 BV 导入</h2><p>粘贴文本，预览后勾选确认导入，最多 100 个唯一 BV 号。</p></div><button v-if="!embedded" type="button" :disabled="busy || disabled || loading" :aria-expanded="opened" @click="opened = !opened">{{ opened ? '收起面板' : '展开批量导入' }}</button></header>
     <div v-if="opened" class="batch-content">
       <label>BV 号或包含 BV 号的文本<textarea v-model="text" :disabled="busy || disabled || loading" maxlength="30000" rows="4" placeholder="每行一个或粘贴多条视频链接" @input="reset"></textarea></label>
       <div class="actions"><button type="button" :disabled="busy || disabled || loading" @click="preview">读取批量预览</button><button type="button" :disabled="busy || disabled || loading || !importIds.length" @click="run(importIds, 'import')">确认导入选中项（{{ importIds.length }}）</button><button v-if="failed.length" type="button" :disabled="busy || disabled || loading" @click="run(failed, 'preview')">重试全部失败项（{{ failed.length }}）</button></div>
@@ -73,8 +73,10 @@ async function run(ids: string[], mode: 'preview' | 'import') {
 
 <style scoped>
 .batch-panel { padding: 23px 24px; margin-bottom: 20px; border: 1px solid #eceef3; border-radius: 11px; background: white; color: #505767; font-size: 12px; }
+.batch-panel.embedded { padding: 0; margin: 0; border: 0; } .embedded header p { margin: 0; }
+.embedded textarea { border: 1px solid #81969d; border-radius: 4px; }.embedded button { border: 2px solid #171717; border-radius: 5px; color: #171717; background: #fff; box-shadow: 2px 2px #171717; font-weight: 700; }.embedded .actions button:nth-child(2) { background: #ffef00; }
 header, .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; } h2 { margin: 0; font-size: 15px; } p { color: #737b8b; line-height: 1.7; } .actions { justify-content: flex-start; }
 .batch-content { display: grid; gap: 14px; margin-top: 16px; } label { display: grid; gap: 8px; } textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 10px; border: 1px solid #e8eaf0; border-radius: 6px; color: #4b5060; font: inherit; }
-button { border: 0; border-radius: 6px; padding: 9px 14px; color: #ac5875; background: #fff0f5; cursor: pointer; font: inherit; } button:disabled { opacity: .5; cursor: not-allowed; }
-.table-wrap { overflow: auto; max-height: 480px; } table { width: 100%; text-align: left; border-collapse: collapse; } th, td { padding: 12px; border-bottom: 1px solid #f0f1f5; } th { background: #f8f9fb; } small { display: block; margin-top: 6px; color: #9299a6; } .error { color: #b83f54; }
+button { border: 0; border-radius: 6px; padding: 9px 14px; color: #5898ac; background: #f0fbff; cursor: pointer; font: inherit; } button:disabled { opacity: .5; cursor: not-allowed; }
+.table-wrap { overflow: auto; max-height: 480px; } table { width: 100%; text-align: left; border-collapse: collapse; } th, td { padding: 12px; border-bottom: 1px solid #f0f1f5; } th { background: #f8f9fb; } small { display: block; margin-top: 6px; color: #9299a6; } .error { color: #3f9bb8; }
 </style>

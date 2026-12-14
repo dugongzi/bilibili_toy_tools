@@ -26,6 +26,16 @@ async function matrixAction(kind: 'create' | 'join' | 'leave' | 'delete') {
     notice.value = '请填写组名并选择一个已勾选的视频作为任务来源。'; return
   }
   if ((kind === 'join' || kind === 'delete') && !group) { notice.value = '请选择视频组。'; return }
+  if (kind === 'create' && selected.length < 2) {
+    notice.value = '创建视频组至少需要选择不同 UP 主的两个视频。'; return
+  }
+  if (kind === 'create' || kind === 'join') {
+    const members = kind === 'join' ? videos.value.filter(v => v.matrixGroupId === group!.id) : []
+    const authors = [...members, ...selected].map(v => v.creatorId)
+    if (new Set(authors).size !== authors.length) {
+      notice.value = '同一个视频组内，每个 UP 主只能有一个视频。'; return
+    }
+  }
   if (!window.confirm(kind === 'leave' || kind === 'delete'
     ? '确认退出或解散？视频将恢复加入前的独立任务，旧领取凭证可能失效。'
     : '确认共享任务？原独立任务会保留，加入后使用组任务，原 Skill 链接可能失效。')) return
@@ -79,6 +89,7 @@ const categoryFilter = ref('')
 const sortBy = ref('published')
 const selectedVideo = ref<DemoVideo | null>(null)
 const showAdd = ref(false)
+const importTab = ref<'single' | 'batch'>('single')
 const error = ref('')
 const videoInput = ref('')
 const preview = ref<ParsedDemoVideo | null>(null)
@@ -86,6 +97,7 @@ const notice = ref('')
 const selectedCreator = computed(() => creators.value.find(creator => creator.uid === selectedUid.value))
 
 function openAdd() {
+  importTab.value = 'single'
   videoInput.value = ''
   preview.value = null
   error.value = ''
@@ -260,7 +272,7 @@ async function confirmDelete() {
 function closeOnEscape(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
   if (menuVideo.value) { closeVideoMenu(); return }
-  if (busy.value) return
+  if (busy.value || batchBusy.value) return
   if (deletingVideo.value) deletingVideo.value = null
   else if (editingVideo.value) editingVideo.value = null
   else if (selectedVideo.value) selectedVideo.value = null
@@ -364,7 +376,6 @@ onBeforeUnmount(() => {
 <template>
   <main class="videos-page">
     <header class="page-heading"><div><h1>视频管理</h1><p>管理当前账号的视频，可按 UP 主或标题、BV 号筛选</p></div><button class="primary-button" type="button" :disabled="loading || busy || batchBusy" @click="openAdd">＋ 添加视频</button></header>
-    <BatchVideoImport :disabled="busy || showAdd || showSync || !!editingVideo || !!deletingVideo || !!selectedVideo" @busy="batchBusy = $event" />
     <p v-if="loading || (busy && !syncController)" role="status">{{ busy ? '正在处理，请稍候…' : '正在加载…' }}</p>
     <section v-if="syncingName" class="notice sync-progress" aria-label="同步进度">
       <strong>{{ syncingName }} · 同步进度</strong><p v-if="busy">离开页面会中止同步，已提交的数据会保留。</p>
@@ -377,32 +388,28 @@ onBeforeUnmount(() => {
     <section class="panel">
       <div class="filters">
         <label class="select-control"><span>UP 主</span><select v-model="selectedUid" aria-label="按 UP 主筛选"><option value="">全部 UP 主</option><option v-for="creator in creators" :key="creator.uid" :value="creator.uid">{{ creator.name }}（{{ creator.uid }}）</option></select></label>
-        <div class="search-control">
+        <label class="filter-search"><span>搜索视频</span><div class="search-control">
           <input v-model="searchDraft" type="text" placeholder="搜索标题或 BV 号" aria-label="搜索标题或 BV 号">
           <button v-if="searchDraft || search" type="button" aria-label="清除搜索" @click="clearSearch">×</button>
           <button type="button" class="submit-search" @click="search = searchDraft.trim()">搜索</button>
-        </div>
-        <div class="sync-control"><button class="secondary-button" type="button" :disabled="!selectedCreator" @click="openSync">视频同步配置</button><span>{{ selectedCreator ? '从 B 站读取最新视频' : '选择一位 UP 主后可同步' }}</span></div>
+        </div></label>
+        <label class="select-control"><span>视频分类</span><select v-model="categoryFilter"><option value="">全部分类</option><option v-if="categoryFilter && !videoCategories.some(item => item.id === categoryFilter)" :value="categoryFilter">原筛选分类已删除</option><option v-for="category in videoCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
+        <label class="select-control"><span>排序</span><select v-model="sortBy"><option value="published">发布时间从新到旧</option><option value="views">播放量从高到低</option><option value="title">标题</option></select></label>
+        <div class="sync-control"><button class="secondary-button" type="button" :disabled="!selectedCreator" :title="selectedCreator ? '从 B 站读取最新视频' : '请先选择一位 UP 主'" @click="openSync">视频同步配置</button></div>
       </div>
-      <label class="select-control"><span>视频分类</span><select v-model="categoryFilter"><option value="">全部分类</option><option v-if="categoryFilter && !videoCategories.some(item => item.id === categoryFilter)" :value="categoryFilter">原筛选分类已删除</option><option v-for="category in videoCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
-      <label class="select-control"><span>排序</span><select v-model="sortBy"><option value="published">发布时间从新到旧</option><option value="views">播放量从高到低</option><option value="title">标题</option></select></label>
-      <section class="matrix-tools" aria-label="矩阵视频组">
-        <h2>矩阵视频组</h2>
-        <p>勾选同一期视频并选定任务来源。在任一成员视频配置任务，整组同步。退出后恢复原任务。</p>
-        <label>筛选视频组<select v-model="matrixFilter"><option value="">全部视频</option><option v-for="g in matrixGroups" :key="g.id" :value="g.id">{{ g.name }}</option></select></label>
-        <label>新组名称<input v-model="matrixName" maxlength="200" placeholder="例如 第12期 AI办公"></label>
-        <label>任务来源<select v-model="matrixSource"><option value="">选择已勾选视频</option><option v-for="v in videos.filter(v => checkedVideos.includes(v.id))" :key="v.id" :value="v.id">{{ v.title }}</option></select></label>
-        <button type="button" @click="matrixAction('create')">建立视频组</button>
-        <label>已有视频组<select v-model="matrixTarget"><option value="">请选择</option><option v-for="g in matrixGroups" :key="g.id" :value="g.id">{{ g.name }}</option></select></label>
-        <button type="button" @click="matrixAction('join')">所选视频加入组</button>
-        <button type="button" @click="matrixAction('leave')">所选视频退出组</button>
-        <button type="button" @click="matrixAction('delete')">解散所选组</button>
-        <p>已勾选 {{ checkedVideos.length }} 个视频。<button type="button" @click="checkedVideos = filteredVideos.map(v => v.id)">选择当前筛选</button> <button type="button" @click="checkedVideos = []">清空选择</button></p>
-      </section>
+      <details class="matrix-tools" aria-label="矩阵视频组">
+        <summary class="matrix-summary"><span class="matrix-summary-title"><span class="matrix-icon" aria-hidden="true">▦</span><span><strong>矩阵视频组</strong><small>管理同一期视频的共享任务</small></span></span><span class="matrix-summary-meta">{{ matrixGroups.length }} 个分组 · 已选 {{ checkedVideos.length }} 个视频 <span class="matrix-chevron">⌄</span></span></summary>
+        <div class="matrix-selection"><div><span class="matrix-selection-title">已选择 <strong>{{ checkedVideos.length }}</strong> 个视频</span><span class="matrix-hint">在下方视频列表中勾选同一期内容</span></div><div class="matrix-selection-actions"><button type="button" class="matrix-link" @click="checkedVideos = filteredVideos.map(v => v.id)">选择当前筛选</button><button type="button" class="matrix-link" :disabled="!checkedVideos.length" @click="checkedVideos = []">清空选择</button></div></div>
+        <div class="matrix-grid">
+          <div class="matrix-card"><div class="matrix-card-heading"><span class="matrix-step">01</span><div><h3>创建视频组</h3><p>至少选择两位不同 UP 主的视频，每位 UP 主限一个</p></div></div><div class="matrix-fields"><label>新组名称<input v-model="matrixName" maxlength="200" placeholder="例如 第12期 AI办公"></label><label>任务来源<select v-model="matrixSource"><option value="">选择已勾选视频</option><option v-for="v in videos.filter(v => checkedVideos.includes(v.id))" :key="v.id" :value="v.id">{{ v.title }}</option></select></label></div><button type="button" class="matrix-primary" @click="matrixAction('create')">＋ 建立视频组</button></div>
+          <div class="matrix-card"><div class="matrix-card-heading"><span class="matrix-step">02</span><div><h3>管理已有视频组</h3><p>添加或移出视频，退出后恢复原任务</p></div></div><label>选择视频组<select v-model="matrixTarget"><option value="">请选择视频组</option><option v-for="g in matrixGroups" :key="g.id" :value="g.id">{{ g.name }}</option></select></label><div class="matrix-actions"><button type="button" class="matrix-secondary" @click="matrixAction('join')">加入所选视频</button><button type="button" class="matrix-secondary" @click="matrixAction('leave')">退出视频组</button><button type="button" class="matrix-danger" @click="matrixAction('delete')">解散组</button></div></div>
+        </div>
+        <div class="matrix-filter"><label>查看视频组<select v-model="matrixFilter"><option value="">全部视频</option><option v-for="g in matrixGroups" :key="g.id" :value="g.id">{{ g.name }}</option></select></label></div>
+      </details>
       <div class="results-heading"><h2>视频列表</h2><span>当前筛选 <strong>{{ filteredVideos.length }}</strong> 个视频</span></div>
       <div v-if="filteredVideos.length" class="table-wrap">
-        <table><thead><tr><th>选择 / 视频组</th><th>视频</th><th>UP 主</th><th>B站分区</th><th>自定义分类</th><th>核心统计</th><th>领取</th><th>发布</th><th>内容状态</th><th>任务类型</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="video in filteredVideos" :key="video.id"><td><input v-model="checkedVideos" type="checkbox" :value="video.id" :aria-label="'选择 ' + video.title"><span>{{ matrixGroups.find(g => g.id === video.matrixGroupId)?.name ?? '独立任务' }}</span></td><td class="video-cell"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span></td><td><span v-for="id in video.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td title="服务端尚未提供领取指标">—</td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
+        <table><thead><tr><th>选择 / 视频组</th><th>视频</th><th>UP 主</th><th>分类</th><th>核心统计</th><th>发布</th><th>内容状态</th><th>任务类型</th><th>操作</th></tr></thead>
+          <tbody><tr v-for="video in filteredVideos" :key="video.id"><td><input v-model="checkedVideos" type="checkbox" :value="video.id" :aria-label="'选择 ' + video.title"><span>{{ matrixGroups.find(g => g.id === video.matrixGroupId)?.name ?? '独立任务' }}</span></td><td class="video-cell"><div class="video-cell-inner"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span><br v-if="video.categoryIds.length"><span v-for="id in video.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
         </table>
       </div>
       <div v-else-if="!loading && !loadError" class="empty-state"><span class="empty-icon" aria-hidden="true">▷</span><h2>没有找到匹配的视频</h2><p>{{ search ? '试试其他标题关键词或 BV 号。' : '当前 UP 主还没有可展示的视频。' }}</p><button v-if="search" class="clear-button" type="button" @click="clearSearch">清除搜索条件</button></div>
@@ -418,7 +425,7 @@ onBeforeUnmount(() => {
       </template>
     </div>
     <Teleport to="body">
-      <fieldset :disabled="busy || loading" style="border: 0; padding: 0; margin: 0">
+      <fieldset class="admin-theme-overlay" :disabled="busy || loading" style="border: 0; padding: 0; margin: 0">
       <p v-if="busy && (showAdd || selectedVideo || editingVideo || deletingVideo)" role="status" style="position: fixed; z-index: 10001; top: 10px; left: 40%; background: white; padding: 12px">正在处理，请稍候…</p>
       <div v-if="showSync" class="modal-overlay">
         <section class="task-modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="sync-title">
@@ -433,8 +440,10 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="showAdd" class="modal-overlay">
         <section class="task-modal" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
-          <header class="modal-heading"><div><h2 id="add-modal-title">添加视频</h2><p>读取 B 站视频与 UP 主资料，确认导入后保存到服务器。</p></div><button class="close-button" type="button" aria-label="关闭添加视频" @click="showAdd = false">×</button></header>
-          <form class="add-form" @submit.prevent="preview ? addVideo() : parseVideo()">
+          <header class="modal-heading"><div><h2 id="add-modal-title">添加视频</h2><p>选择单个视频或批量导入，预览后确认保存。</p></div><button class="close-button" type="button" aria-label="关闭添加视频" :disabled="batchBusy" @click="showAdd = false">×</button></header>
+          <nav class="import-tabs" aria-label="导入方式"><button type="button" :class="{ active: importTab === 'single' }" :disabled="batchBusy" @click="importTab = 'single'">单个视频</button><button type="button" :class="{ active: importTab === 'batch' }" :disabled="batchBusy" @click="importTab = 'batch'">批量 BV 导入</button></nav>
+          <BatchVideoImport v-if="importTab === 'batch'" embedded :disabled="busy" @busy="batchBusy = $event" />
+          <form v-else class="add-form" @submit.prevent="preview ? addVideo() : parseVideo()">
             <label>视频链接或 BV 号<input v-model="videoInput" autocomplete="off" placeholder="BV 号、bilibili.com/video 链接或 b23.tv 短链" @input="preview = null; error = ''"></label>
             <section v-if="preview" class="parse-preview" aria-label="视频资料预览">
               <h3>视频资料预览</h3>
@@ -453,24 +462,28 @@ onBeforeUnmount(() => {
         </section>
       </div>
       <div v-if="selectedVideo" class="modal-overlay">
-        <section class="task-modal" role="dialog" aria-modal="true" aria-labelledby="task-modal-title">
+        <section class="task-modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="task-modal-title">
           <header class="modal-heading">
-            <div><h2 id="task-modal-title">{{ selectedVideo.title }}</h2><p>{{ selectedVideo.bvid }}</p></div>
+            <div><span class="detail-eyebrow">视频详情 / 任务</span><h2 id="task-modal-title">{{ selectedVideo.title }}</h2><p class="detail-bvid">{{ selectedVideo.bvid }}</p></div>
             <button class="close-button" type="button" aria-label="关闭任务详情" @click="selectedVideo = null">×</button>
           </header>
-          <section class="video-profile">
+          <section class="video-profile" aria-label="视频信息">
+            <div class="detail-overview">
             <div class="profile-cover"><img v-if="selectedVideo.cover_url && !failedImages[selectedVideo.cover_url]" :src="selectedVideo.cover_url" :alt="selectedVideo.title" referrerpolicy="no-referrer" @error="failedImages[selectedVideo.cover_url] = true"><span v-else>暂无封面</span></div>
-            <p>B站分区 {{ selectedVideo.category }} · {{ formatDuration(selectedVideo.duration) }} · {{ new Date(selectedVideo.publishedAt).toLocaleString('zh-CN') }}</p>
-            <p>自定义分类 <span v-for="id in selectedVideo.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!selectedVideo.categoryIds.length">—</span></p>
+            <div class="detail-summary">
             <p class="owner-line"><img v-if="selectedVideo.owner_avatar_url && !failedImages[selectedVideo.owner_avatar_url]" :src="selectedVideo.owner_avatar_url" alt="作者头像" referrerpolicy="no-referrer" @error="failedImages[selectedVideo.owner_avatar_url] = true"><span v-else class="avatar-fallback">{{ Array.from(selectedVideo.owner_name || creatorNames.get(selectedVideo.uid) || '?')[0] }}</span>作者 {{ selectedVideo.owner_name || creatorNames.get(selectedVideo.uid) }}（{{ selectedVideo.owner_uid || selectedVideo.uid }}）</p>
-            <h3>视频简介</h3><p class="video-description">{{ selectedVideo.description || '暂无简介' }}</p>
-            <h3>全部统计</h3><dl class="stats-grid"><template v-for="(value, key) in videoStatistics(selectedVideo)" :key="key"><dt>{{ statLabels[key] || key }} <small>{{ key }}</small></dt><dd>{{ displayStat(value) }}</dd></template></dl>
-            <details><summary>原始统计与作者快照</summary><pre>{{ JSON.stringify({ stat: selectedVideo.stat, owner: selectedVideo.owner }, null, 2) }}</pre></details>
+            <p class="detail-meta">{{ selectedVideo.category }} <span>·</span> {{ formatDuration(selectedVideo.duration) }}</p>
+            <p class="detail-meta">发布于 {{ new Date(selectedVideo.publishedAt).toLocaleString('zh-CN') }}</p>
+            <p class="detail-categories"><span v-for="id in selectedVideo.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!selectedVideo.categoryIds.length" class="detail-muted">未设置自定义分类</span></p>
+            </div>
+            </div>
+            <div class="detail-intro"><h3>视频简介</h3><p class="video-description">{{ selectedVideo.description || '暂无简介' }}</p></div>
           </section>
-          <div class="detail-actions"><button class="secondary-button" type="button" @click="openEditor(selectedVideo, 'tasks')">配置任务</button><button class="secondary-button" type="button" @click="openEditor(selectedVideo, 'info')">编辑视频</button><button class="danger-button" type="button" @click="deletingVideo = selectedVideo">删除视频</button></div>
-          <p v-if="!selectedVideo.tasks.length" class="no-tasks">该视频暂未配置任务。</p>
+          <section class="detail-tasks" aria-labelledby="detail-tasks-title">
+          <div class="detail-section-heading"><div><h3 id="detail-tasks-title">领取任务 <span class="detail-task-count">{{ selectedVideo.tasks.length }}</span></h3><p>用户完成互动后可领取的内容</p></div><button class="primary-button" type="button" @click="openEditor(selectedVideo, 'tasks')">配置任务</button></div>
+          <p v-if="!selectedVideo.tasks.length" class="detail-empty">该视频暂未配置任务，点击上方按钮添加。</p>
           <article v-for="(task, index) in selectedVideo.tasks" :key="index" class="task-detail">
-            <span class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span>
+            <div class="detail-task-heading"><span class="detail-task-index">{{ String(index + 1).padStart(2, '0') }}</span><span class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span></div>
             <h3 v-if="task.kind === 'qwen-office'">{{ task.title }}</h3>
             <template v-if="task.kind === 'qwen-office'">
               <h4>执行指引</h4>
@@ -485,6 +498,9 @@ onBeforeUnmount(() => {
               </div>
             </template>
           </article>
+          </section>
+          <details class="detail-statistics"><summary>查看全部统计与原始数据</summary><dl class="stats-grid"><template v-for="(value, key) in videoStatistics(selectedVideo)" :key="key"><dt>{{ statLabels[key] || key }} <small>{{ key }}</small></dt><dd>{{ displayStat(value) }}</dd></template></dl><details><summary>原始统计与作者快照</summary><pre>{{ JSON.stringify({ stat: selectedVideo.stat, owner: selectedVideo.owner }, null, 2) }}</pre></details></details>
+          <footer class="detail-actions"><button class="secondary-button" type="button" @click="openEditor(selectedVideo, 'info')">编辑视频</button><button class="danger-button" type="button" @click="deletingVideo = selectedVideo">删除视频</button></footer>
         </section>
       </div>
       <div v-if="editingVideo" class="modal-overlay">
@@ -546,25 +562,56 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.matrix-tools { padding: 18px; margin: 16px 0; border: 1px solid #e3e5e7; border-radius: 12px; display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
-.matrix-tools h2, .matrix-tools p { width: 100%; }
-.matrix-tools label { display: grid; gap: 6px; max-width: 100%; }
-.matrix-tools input, .matrix-tools select { max-width: 100%; padding: 8px; }
-.matrix-tools button { padding: 8px 12px; cursor: pointer; }
+.matrix-tools { margin: 22px 0 8px; padding: 20px; border: 1px solid #e7eff2; border-radius: 12px; background: linear-gradient(135deg, #f9feff, #fff 62%); }
+.matrix-summary { display: flex; justify-content: space-between; align-items: center; gap: 12px; cursor: pointer; list-style: none; }.matrix-summary::-webkit-details-marker { display: none; }
+.matrix-summary-title { display: flex; align-items: center; gap: 12px; min-width: 0; }.matrix-summary-title strong, .matrix-summary-title small { display: block; }.matrix-summary-title strong { color: #484d5a; font-size: 13px; }.matrix-summary-title small { margin-top: 5px; color: #9da3af; font-size: 11px; }
+.matrix-summary-meta { color: #7aa8b7; font-size: 11px; white-space: nowrap; }.matrix-chevron { display: inline-block; margin-left: 6px; font-size: 17px; transition: transform .2s; }.matrix-tools[open] .matrix-chevron { transform: rotate(180deg); }.matrix-tools[open] .matrix-heading { display: none; }
+.matrix-heading, .matrix-heading-main, .matrix-selection, .matrix-selection-actions, .matrix-card-heading, .matrix-actions { display: flex; align-items: center; gap: 12px; }
+.matrix-heading, .matrix-selection { justify-content: space-between; }
+.matrix-icon { display: grid; flex: none; place-items: center; width: 38px; height: 38px; border-radius: 11px; background: #ebf8fc; color: #71c5df; font-size: 22px; }
+.matrix-heading h2 { color: #404553; font-size: 15px; font-weight: 650; }
+.matrix-heading p, .matrix-card-heading p { margin-top: 5px; color: #979daa; font-size: 11px; line-height: 1.5; }
+.matrix-count { padding: 6px 10px; border-radius: 20px; background: #f0fbff; color: #68afc5; font-size: 11px; white-space: nowrap; }
+.matrix-selection { flex-wrap: wrap; gap: 10px; margin: 17px 0 14px; padding: 11px 14px; border: 1px solid #eaf2f4; border-radius: 8px; background: #fff; }
+.matrix-selection-title { color: #555b69; font-size: 12px; font-weight: 600; }.matrix-selection-title strong { color: #71c2db; }
+.matrix-hint { margin-left: 12px; color: #a0a6b1; font-size: 11px; }
+.matrix-link { border: 0; padding: 3px; color: #65b1c9; background: transparent; cursor: pointer; font-size: 11px; }.matrix-link:disabled { color: #c9cbd2; cursor: default; }
+.matrix-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.matrix-card { display: grid; align-content: start; gap: 14px; min-width: 0; padding: 16px; border: 1px solid #edf0f1; border-radius: 9px; background: #fff; }
+.matrix-card-heading h3 { margin: 0; color: #555b69; font-size: 12px; font-weight: 650; }.matrix-step { color: #a0cedd; font-size: 12px; font-weight: 700; }
+.matrix-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.matrix-tools label { display: grid; min-width: 0; gap: 7px; color: #8d93a0; font-size: 11px; }
+.matrix-tools input, .matrix-tools select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 37px; padding: 0 10px; border: 1px solid #e9ebf0; border-radius: 6px; outline: none; color: #555b69; background: #fff; font: inherit; }
+.matrix-tools input:focus, .matrix-tools select:focus { border-color: #9ad2e4; box-shadow: 0 0 0 3px #eef9fc; }
+.matrix-actions { flex-wrap: wrap; gap: 8px; }.matrix-primary, .matrix-secondary, .matrix-danger { justify-self: start; min-height: 34px; padding: 0 12px; border: 1px solid #e8eaf0; border-radius: 6px; background: #fff; color: #676d7a; cursor: pointer; font: inherit; font-size: 11px; }
+.matrix-primary { border-color: #82d0e8; background: #82d0e8; color: #fff; }.matrix-primary:hover { background: #70c0d9; }.matrix-secondary:hover { border-color: #b7dde9; color: #65b1c9; }.matrix-danger { color: #6bb2c9; }.matrix-danger:hover { background: #f4fcff; }
+.matrix-filter { margin-top: 14px; }.matrix-filter label { max-width: 260px; }
+/* Match the workspace's ink outlines, cyan surfaces and yellow actions. */
+.matrix-tools { margin: 14px 0 4px; padding: 0; border: 2px solid #171717; border-radius: 7px; background: #fff; }
+.matrix-summary { min-height: 58px; padding: 10px 14px; background: #e1f6ff; border-radius: 5px; }
+.matrix-summary-title strong { color: #171717; font-size: 13px; font-weight: 800; }.matrix-summary-title small { color: #48616c; }
+.matrix-icon { width: 34px; height: 34px; border: 2px solid #171717; border-radius: 5px; background: #ffef00; color: #171717; font-size: 18px; }
+.matrix-summary-meta { color: #31515d; font-weight: 700; }.matrix-tools[open] .matrix-summary { border-bottom: 2px solid #171717; border-radius: 5px 5px 0 0; }
+.matrix-selection { margin: 12px 14px; padding: 9px 11px; border: 1px solid #cbd9dd; border-radius: 4px; background: #f5fafb; }.matrix-selection-title, .matrix-selection-title strong { color: #171717; }.matrix-hint { color: #667b85; }
+.matrix-link { color: #006c91; font-weight: 700; }.matrix-grid { margin: 0 14px; gap: 10px; }.matrix-card { gap: 10px; padding: 12px; border: 1px solid #b9cbd1; border-radius: 5px; background: #fff; }.matrix-card-heading h3 { color: #171717; }.matrix-card-heading p { color: #667b85; }.matrix-step { color: #007da8; }
+.matrix-tools label { color: #48575e; font-weight: 650; }.matrix-tools input, .matrix-tools select { border: 1px solid #80949c; border-radius: 4px; color: #171717; }.matrix-tools input:focus, .matrix-tools select:focus { border-color: #007da8; box-shadow: 0 0 0 2px #b4eafa; }
+.matrix-primary, .matrix-secondary, .matrix-danger { border: 2px solid #171717; border-radius: 4px; color: #171717; font-weight: 750; box-shadow: 2px 2px #171717; }.matrix-primary { background: #ffef00; }.matrix-primary:hover { background: #f5df00; }.matrix-secondary:hover { border-color: #171717; color: #171717; background: #dff5fd; }.matrix-danger { color: #2685a3; }.matrix-danger:hover { background: #ffe5e5; }.matrix-filter { margin: 12px 14px 14px; }
+@media (max-width: 800px) { .matrix-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) { .matrix-tools { padding: 14px; }.matrix-summary { align-items: flex-start; }.matrix-summary-meta { white-space: normal; text-align: right; }.matrix-heading { align-items: flex-start; }.matrix-fields { grid-template-columns: minmax(0, 1fr); }.matrix-hint { display: block; margin: 5px 0 0; } }
 
 .videos-page { max-width: 1560px; margin: 0 auto; }
 .sync-progress { overflow-wrap: anywhere; }
 .sync-progress ol { margin: 10px 0; padding-left: 20px; line-height: 1.8; }
 .sync-progress p { margin-top: 6px; }
-.video-cover { position: relative; display: grid; place-items: center; flex: none; width: 112px; height: 63px; overflow: hidden; border-radius: 6px; background: #f4f5f8; color: #9299a6; }
+.video-cover { position: relative; display: grid; place-items: center; flex: none; width: 112px; height: 63px; overflow: hidden; border: 1px solid #171717; border-radius: 5px; background: #edf6fa; color: #657a83; }
 .video-cover img, .profile-cover img { width: 100%; height: 100%; object-fit: cover; }
 .video-cover small { position: absolute; right: 4px; bottom: 4px; color: white; background: #262532b0; padding: 2px 4px; border-radius: 3px; }
-.core-stats { display: grid; gap: 5px; }
+.core-stats { display: grid; gap: 4px; color: #63717a; font-variant-numeric: tabular-nums; }.core-stats span:first-child { color: #171717; font-weight: 750; }
 .profile-cover { display: grid; place-items: center; width: min(100%, 420px); aspect-ratio: 16 / 9; overflow: hidden; border-radius: 8px; background: #f4f5f8; color: #9299a6; }
 .video-profile { display: grid; gap: 14px; padding-top: 18px; font-size: 12px; }
 .video-description { white-space: pre-wrap; line-height: 1.7; }
 .owner-line { display: flex; align-items: center; gap: 8px; }
-.owner-line img, .avatar-fallback { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: #f8e4ec; }
+.owner-line img, .avatar-fallback { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: #e4f3f8; }
 .stats-grid { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 1fr); gap: 10px; font-size: 12px; }
 .stats-grid dt { color: #9299a6; }.stats-grid dd { margin: 0; overflow-wrap: anywhere; }
 .video-profile pre, .parse-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: #f7f8fb; border-radius: 6px; }
@@ -572,45 +619,50 @@ h1, h2, p { margin: 0; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 25px; }
 h1 { color: #383d4b; font-size: 24px; font-weight: 650; letter-spacing: -.5px; }
 .page-heading p { margin-top: 7px; color: #969ba7; font-size: 12px; }
-.demo-badge { padding: 5px 9px; border-radius: 5px; color: #c57893; background: #fff0f5; font-size: 10px; white-space: nowrap; }
+.demo-badge { padding: 5px 9px; border-radius: 5px; color: #78b3c5; background: #f0fbff; font-size: 10px; white-space: nowrap; }
 .panel { min-width: 0; padding: 23px 24px; border: 1px solid #eceef3; border-radius: 11px; background: white; }
-.filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 13px; padding-bottom: 22px; border-bottom: 1px solid #f0f1f5; }
-.select-control { display: flex; min-width: 220px; flex-direction: column; gap: 7px; color: #888f9e; font-size: 10px; }
+.filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding-bottom: 18px; border-bottom: 1px solid #f0f1f5; }
+.filters { display: grid; grid-template-columns: minmax(165px, 1fr) minmax(220px, 1.5fr) minmax(145px, .8fr) minmax(165px, .9fr) auto; align-items: end; gap: 14px; }
+.filter-search { display: grid; min-width: 0; gap: 7px; color: #888f9e; font-size: 10px; }.filters .select-control { min-width: 0; }.filters .search-control { width: 100%; }.filters .select-control select, .filters .search-control { height: 40px; }.filters .sync-control { align-self: end; }.filters .sync-control button { min-height: 40px; white-space: nowrap; }
+.select-control { display: flex; min-width: 155px; flex-direction: column; gap: 7px; color: #888f9e; font-size: 10px; }
 .select-control select { min-height: 37px; padding: 0 31px 0 10px; border: 1px solid #e9ebf0; border-radius: 6px; outline: none; color: #555b69; background: white; font-size: 11px; }
-.select-control select:focus, .search-control:focus-within { border-color: #e49ab0; box-shadow: 0 0 0 3px #fceef3; }
+.select-control select:focus, .search-control:focus-within { border-color: #9ad2e4; box-shadow: 0 0 0 3px #eef9fc; }
 .search-control { display: flex; box-sizing: border-box; width: min(100%, 300px); min-height: 37px; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #e9ebf0; border-radius: 6px; color: #a7adba; }
-.search-control .submit-search { flex: none; color: #a03a60; font-size: 12px; font-weight: 700; }
+.search-control .submit-search { flex: none; color: #3a88a0; font-size: 12px; font-weight: 700; }
 .search-control input { width: 100%; min-width: 0; border: 0; outline: 0; color: #4b5060; background: transparent; font: inherit; font-size: 11px; }
 .search-control input::placeholder { color: #b0b6c1; }
 .search-control button { border: 0; padding: 0; color: #a2a8b3; background: transparent; cursor: pointer; font-size: 17px; }
 .results-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 21px 0 14px; }
 .results-heading h2 { color: #484d5a; font-size: 13px; font-weight: 600; }
 .results-heading > span { color: #9ea4b0; font-size: 10px; }
-.results-heading strong { color: #e07898; font-size: 12px; font-weight: 600; }
-.table-wrap { overflow-x: auto; }
+.results-heading strong { color: #78c7e0; font-size: 12px; font-weight: 600; }
+.table-wrap { overflow-x: auto; border: 1px solid #d8e3e7; border-radius: 6px; }
 table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
-th { padding: 12px 13px; color: #949ba9; background: #f8f9fb; font-size: 10px; font-weight: 400; }
-th:first-child { min-width: 300px; }
-td { padding: 14px 13px; border-bottom: 1px solid #f0f1f5; color: #737b8b; font-size: 10px; }
+th { padding: 12px 13px; border-bottom: 1px solid #b4c9d1; color: #34464e; background: #edf6fa; font-size: 11px; font-weight: 700; }
+th:first-child { min-width: 110px; } th:nth-child(2) { min-width: 260px; }
+td { padding: 16px 13px; border-bottom: 1px solid #e3ecef; color: #52636c; font-size: 11px; vertical-align: middle; }
+tbody tr { transition: background .18s; } tbody tr:hover { background: #f4fbfe; } tbody td:first-child input { width: 15px; height: 15px; margin: 0 8px 0 0; vertical-align: middle; accent-color: #007ca9; } tbody td:first-child span { display: inline-block; max-width: 120px; overflow: hidden; vertical-align: middle; text-overflow: ellipsis; color: #48616c; font-weight: 650; }
 tbody tr:last-child td { border-bottom: 0; }
-.video-cell { display: flex; align-items: center; gap: 11px; }
-.video-number { display: flex; width: 36px; height: 36px; flex: none; align-items: center; justify-content: center; flex-direction: column; gap: 1px; border-radius: 8px; color: #d87d99; background: #fff2f6; font-size: 8px; }
+.video-cell { min-width: 280px; } .video-cell-inner { display: flex; align-items: center; gap: 11px; }
+.video-number { display: flex; width: 36px; height: 36px; flex: none; align-items: center; justify-content: center; flex-direction: column; gap: 1px; border-radius: 8px; color: #7dc2d8; background: #f2fcff; font-size: 8px; }
 .video-number span { font-size: 13px; line-height: 1; }
 .video-info { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
-.video-info strong { max-width: 340px; overflow: hidden; color: #4d5260; font-size: 10px; font-weight: 550; text-overflow: ellipsis; }
+.video-info strong { max-width: 260px; overflow: hidden; color: #171717; font-size: 12px; font-weight: 700; text-overflow: ellipsis; }
 .video-info > span { color: #a6acb8; font-size: 9px; }
-.category-tag { display: inline-block; margin: 0 5px 4px 0; padding: 4px 7px; border-radius: 4px; color: #82899a; background: #f4f5f8; font-size: 9px; }
-.status-tag { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border-radius: 4px; font-size: 9px; }
+.category-tag { display: inline-block; margin: 0 5px 4px 0; padding: 4px 7px; border: 1px solid #d0dfe5; border-radius: 4px; color: #4a626c; background: #f3f8fa; font-size: 10px; }
+.status-tag { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border: 1px solid; border-radius: 4px; font-size: 10px; font-weight: 700; }
 .status-tag i { width: 5px; height: 5px; border-radius: 50%; }
-.status-tag.ready { color: #5e9c7c; background: #eff8f2; }.status-tag.ready i { background: #79bd98; }
-.status-tag.pending { color: #bd9560; background: #fff7eb; }.status-tag.pending i { background: #e3b970; }
+.status-tag.ready { color: #286d4a; border-color: #a7d3b6; background: #edf9f1; }.status-tag.ready i { background: #3b9a62; }
+.status-tag.pending { color: #785e00; border-color: #dbc955; background: #fff9c7; }.status-tag.pending i { background: #b99b00; }
 .task-tags { display: flex; flex-wrap: wrap; gap: 5px; }
-.task-tag { display: inline-block; padding: 4px 7px; border-radius: 4px; color: #ac5875; background: #fff0f5; font-size: 10px; }
-.view-button { border: 0; padding: 6px 9px; border-radius: 5px; color: #c6537b; background: #fff0f5; cursor: pointer; font-size: 10px; }
+.task-tag { display: inline-block; padding: 4px 7px; border: 1px solid #b9dce9; border-radius: 4px; color: #126482; background: #eaf8fd; font-size: 10px; font-weight: 650; }
+.view-button { border: 0; padding: 6px 9px; border-radius: 5px; color: #53aac6; background: #f0fbff; cursor: pointer; font-size: 10px; }
 .modal-overlay { position: fixed; z-index: 9999; inset: 0; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(32, 36, 47, .5); }
+.import-tabs { display: flex; gap: 6px; margin: 18px 0 14px; padding: 4px; border-radius: 8px; background: #f5f7f8; }.import-tabs button { flex: 1; padding: 9px; border: 0; border-radius: 6px; background: transparent; color: #9295a1; font: inherit; font-size: 12px; cursor: pointer; }.import-tabs button.active { background: white; color: #5dabc4; font-weight: 600; box-shadow: 0 1px 5px #8db7c41f; }.import-tabs button:disabled { opacity: .55; cursor: default; }
 .task-modal { box-sizing: border-box; width: min(100%, 680px); max-height: 85vh; overflow-y: auto; padding: 24px; border-radius: 12px; background: white; color: #505767; overflow-wrap: anywhere; }
+.task-modal { border: 2px solid #171717; border-radius: 8px; box-shadow: 5px 5px #171717; color: #171717; }.task-modal .modal-heading { border-bottom: 2px solid #171717; }.task-modal .modal-heading h2 { color: #171717; font-weight: 850; }.task-modal .close-button { width: 32px; height: 32px; border: 2px solid #171717; border-radius: 4px; color: #171717; background: #fff; line-height: 1; }.task-modal .primary-button, .task-modal .secondary-button { min-height: 38px; border: 2px solid #171717; border-radius: 5px; color: #171717; font-weight: 750; box-shadow: 2px 2px #171717; }.task-modal .primary-button { background: #ffef00; }.task-modal .secondary-button { background: #fff; }.task-modal .import-tabs { gap: 0; padding: 0; border: 2px solid #171717; border-radius: 5px; overflow: hidden; background: #fff; }.task-modal .import-tabs button { border-radius: 0; color: #46585e; font-weight: 700; }.task-modal .import-tabs button + button { border-left: 2px solid #171717; }.task-modal .import-tabs button.active { background: #a9e7fa; color: #171717; box-shadow: none; }
 .primary-button, .secondary-button { border: 0; border-radius: 6px; padding: 9px 14px; cursor: pointer; font: inherit; font-size: 12px; }
-.primary-button { color: white; background: #e77d9d; white-space: nowrap; }
+.primary-button { color: white; background: #7dcee7; white-space: nowrap; }
 .secondary-button { color: #717989; background: #f4f5f8; }
 .add-form { display: grid; gap: 12px; padding-top: 16px; }
 .add-form label { display: grid; gap: 6px; color: #555b69; font-size: 12px; }
@@ -618,18 +670,48 @@ tbody tr:last-child td { border-bottom: 0; }
 .add-form .category-options { display: block; min-width: 0; max-height: 180px; overflow-y: auto; margin: 0; padding: 8px; border: 1px solid #e8eaf0; border-radius: 6px; }
 .category-options legend { padding: 0 4px; color: #555b69; font-size: 12px; }
 .add-form .category-option { display: flex; align-items: flex-start; gap: 8px; padding: 8px; line-height: 1.6; overflow-wrap: anywhere; cursor: pointer; }
-.add-form .category-option input { flex: none; width: 14px; height: 14px; min-height: 0; margin: 2px 0 0; padding: 0; accent-color: #e77d9d; }
+.add-form .category-option input { flex: none; width: 14px; height: 14px; min-height: 0; margin: 2px 0 0; padding: 0; accent-color: #7dcee7; }
 .add-form input, .add-form textarea { box-sizing: border-box; width: 100%; min-width: 0; padding: 9px; border: 1px solid #e8eaf0; border-radius: 6px; color: #4b5060; background: white; font: inherit; }
 .add-form textarea { resize: vertical; min-height: 70px; }
-.add-form input:focus, .add-form textarea:focus { outline: 2px solid #e49ab0; outline-offset: 1px; }
+.add-form input:focus, .add-form textarea:focus { outline: 2px solid #9ad2e4; outline-offset: 1px; }
 .row-actions, .detail-actions, .task-add-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.more-button { min-width: 32px; font-size: 22px; line-height: 1; }
-.video-menu { position: fixed; inset: auto; margin: 0; min-width: 140px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto; padding: 6px; border: 1px solid #eceef3; border-radius: 8px; background: white; box-shadow: 0 8px 24px #26253224; }
+.more-button { min-width: 36px; height: 34px; padding: 0 8px; border: 2px solid #171717; border-radius: 5px; color: #171717; background: #ffef00; box-shadow: 2px 2px #171717; font-size: 21px; font-weight: 800; line-height: 1; }.more-button:hover { background: #ffe100; }.more-button:active { transform: translate(2px, 2px); box-shadow: none; }
+.video-menu { position: fixed; inset: auto; margin: 0; min-width: 166px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto; padding: 6px; border: 2px solid #171717; border-radius: 6px; background: white; box-shadow: 4px 4px #171717; }
 .video-menu:popover-open { display: grid; gap: 4px; }
-.video-menu button { text-align: left; }
+.video-menu button { width: 100%; padding: 10px 11px; border: 0; border-radius: 3px; background: transparent; color: #27383f; text-align: left; font-size: 12px; font-weight: 650; cursor: pointer; }.video-menu button:hover, .video-menu button:focus-visible { color: #171717; background: #dff5fd; }.video-menu .danger-button { margin-top: 3px; border-top: 1px solid #dce6e9; border-radius: 0; color: #2685a3; }.video-menu .danger-button:hover { background: #ffe8e8; }
 .video-menu button:disabled, .more-button:disabled { opacity: .5; cursor: not-allowed; }
 .detail-actions { margin-top: 16px; }
-.danger-button { border: 0; border-radius: 6px; padding: 8px 10px; color: #b83f54; background: #fff0f1; font: inherit; font-size: 12px; cursor: pointer; }
+.detail-modal { width: min(100%, 760px); }
+.detail-modal .modal-heading { align-items: flex-start; }
+.detail-modal .modal-heading > div { min-width: 0; }
+.detail-modal .modal-heading h2 { margin-top: 6px; line-height: 1.45; overflow-wrap: anywhere; }
+.detail-eyebrow { display: inline-block; padding: 3px 7px; border: 1px solid #171717; border-radius: 3px; background: #ffef00; color: #171717; font-size: 10px; font-weight: 800; }
+.detail-modal .modal-heading .detail-bvid { margin-top: 6px; color: #59717b; font-size: 11px; font-weight: 650; }
+.detail-modal .video-profile { gap: 12px; padding-top: 16px; }
+.detail-overview { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.detail-modal .profile-cover { width: 100%; border: 2px solid #171717; border-radius: 5px; background: #edf6fa; }
+.detail-summary { display: grid; align-content: start; gap: 8px; min-width: 0; padding: 3px 0; }
+.detail-summary .owner-line { color: #171717; font-weight: 700; line-height: 1.5; overflow-wrap: anywhere; }
+.detail-summary .owner-line img, .detail-summary .avatar-fallback { border: 1px solid #171717; background: #dff5fd; }
+.detail-meta, .detail-muted { color: #60727a; font-size: 11px; line-height: 1.6; }
+.detail-meta span { margin: 0 5px; color: #92a5ad; }
+.detail-categories { display: flex; flex-wrap: wrap; gap: 4px; }
+.detail-intro { padding: 12px 14px; border: 1px solid #cedde2; border-radius: 5px; background: #f8fbfc; }
+.detail-intro h3, .detail-section-heading h3 { margin: 0; color: #171717; font-size: 13px; font-weight: 800; }
+.detail-intro .video-description { margin-top: 7px; color: #52636c; line-height: 1.65; }
+.detail-tasks { margin-top: 18px; }
+.detail-section-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 10px; border-bottom: 2px solid #171717; }
+.detail-section-heading p { margin-top: 4px; color: #657b84; font-size: 11px; }
+.detail-task-count { display: inline-grid; min-width: 20px; height: 20px; place-items: center; margin-left: 5px; border: 1px solid #171717; border-radius: 3px; background: #b9ebfa; font-size: 11px; }
+.detail-empty { margin: 10px 0 0; padding: 16px; border: 1px dashed #aabdc5; border-radius: 5px; color: #657b84; background: #f8fbfc; font-size: 12px; }
+.detail-modal .task-detail { margin: 10px 0 0; padding: 14px; border: 1px solid #b9cdd5; border-radius: 5px; background: #fff; overflow-wrap: anywhere; }
+.detail-task-heading { display: flex; align-items: center; gap: 8px; }.detail-task-index { color: #1683a7; font-size: 11px; font-weight: 800; }
+.detail-modal .task-detail h3, .detail-modal .task-detail h4 { margin: 10px 0 6px; color: #171717; font-size: 12px; }.detail-modal .task-detail p { margin: 8px 0; line-height: 1.6; }.detail-modal .task-detail pre, .detail-statistics pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; border-radius: 4px; background: #f1f6f8; font: inherit; line-height: 1.6; }
+.detail-modal .drive-link { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; font-size: 12px; }.detail-modal .drive-link a { overflow-wrap: anywhere; color: #00769e; }
+.detail-statistics { margin-top: 15px; padding: 11px 14px; border: 1px solid #cfdee3; border-radius: 5px; background: #f8fbfc; }.detail-statistics summary { color: #35505b; font-size: 12px; font-weight: 700; cursor: pointer; }.detail-statistics .stats-grid { margin: 12px 0; }.detail-statistics details { margin-top: 12px; }
+.detail-modal .detail-actions { justify-content: flex-end; margin-top: 16px; padding-top: 14px; border-top: 1px solid #dbe6e9; }.detail-modal .detail-actions .danger-button { min-height: 38px; border: 2px solid #171717; border-radius: 5px; background: #fff; color: #2685a3; font-weight: 750; box-shadow: 2px 2px #171717; }
+@media (max-width: 520px) { .detail-overview { grid-template-columns: minmax(0, 1fr); }.detail-modal .profile-cover { max-width: 300px; }.detail-section-heading { align-items: flex-start; }.detail-section-heading .primary-button { min-height: 34px; } }
+.danger-button { border: 0; border-radius: 6px; padding: 8px 10px; color: #3f9bb8; background: #f0fbff; font: inherit; font-size: 12px; cursor: pointer; }
 .task-editor, .link-editor { display: grid; min-width: 0; gap: 12px; margin: 0; padding: 14px; border: 1px solid #e8eaf0; border-radius: 8px; }
 .task-editor legend, .link-editor legend { padding: 0 6px; font-size: 12px; }
 .link-editor { background: #f8f9fb; }
@@ -650,7 +732,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .parse-preview dd { margin: 0; }
 .parse-preview p { color: #9299a6; font-size: 11px; line-height: 1.6; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.form-error { color: #d45f76; font-size: 12px; }
+.form-error { color: #5fb8d4; font-size: 12px; }
 .modal-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid #eceef3; }
 .modal-heading h2 { color: #383d4b; font-size: 17px; }
 .modal-heading p { margin-top: 8px; color: #9299a6; font-size: 12px; }
@@ -663,11 +745,12 @@ tbody tr:last-child td { border-bottom: 0; }
 .task-detail pre { margin: 12px 0 0; padding: 14px; border-radius: 7px; background: #f7f8fb; color: #4d5260; font-size: 12px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-detail .demo-note { margin-top: 10px; color: #b67b53; }
 .drive-link { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; font-size: 12px; }
-.drive-link a { color: #c6537b; overflow-wrap: anywhere; }
+.drive-link a { color: #53aac6; overflow-wrap: anywhere; }
 .empty-state { display: flex; min-height: 275px; align-items: center; justify-content: center; flex-direction: column; text-align: center; }
-.empty-icon { display: grid; width: 54px; height: 54px; place-items: center; margin-bottom: 14px; border-radius: 15px; color: #d69bb0; background: #fbf3f7; font-size: 23px; }
+.empty-icon { display: grid; width: 54px; height: 54px; place-items: center; margin-bottom: 14px; border-radius: 15px; color: #9bc8d6; background: #f3f9fb; font-size: 23px; }
 .empty-state h2 { color: #757d8c; font-size: 13px; font-weight: 500; }
 .empty-state p { margin-top: 7px; color: #a7adba; font-size: 10px; }
-.clear-button { margin-top: 14px; border: 0; padding: 7px 10px; border-radius: 5px; color: #df7897; background: #fff0f5; cursor: pointer; font-size: 10px; }
-@media (max-width: 600px) { h1 { font-size: 22px; } .panel { padding: 18px 14px; } .filters { align-items: stretch; flex-direction: column; } .select-control, .search-control { width: 100%; min-width: 0; } }
+.clear-button { margin-top: 14px; border: 0; padding: 7px 10px; border-radius: 5px; color: #78c6df; background: #f0fbff; cursor: pointer; font-size: 10px; }
+@media (max-width: 1100px) { .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }.filters .sync-control { grid-column: 1 / -1; } }
+@media (max-width: 600px) { h1 { font-size: 22px; } .panel { padding: 18px 14px; } .filters { grid-template-columns: minmax(0, 1fr); }.filters .sync-control { grid-column: auto; }.select-control, .search-control { width: 100%; min-width: 0; } }
 </style>
