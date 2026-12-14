@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test src/utils/growth.test.ts src/components/RuntimeLogDetails.test.ts",
+    "test": "node --test src/utils/growth.test.ts src/utils/toast.test.ts src/components/RuntimeLogDetails.test.ts",
     "typecheck": "vue-tsc -b",
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview"

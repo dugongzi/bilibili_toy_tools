@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { login } from '../utils/auth'
 import { apiMode } from '../utils/api'
+import { watchToast } from '../utils/toast'
 
 const router = useRouter()
 
@@ -12,6 +13,7 @@ const showPassword = ref(false)
 const remember = ref(true)
 const loading = ref(false)
 const error = ref('')
+watchToast(error, 'error')
 const shake = ref(false)
 
 const canSubmit = computed(
@@ -151,17 +153,6 @@ async function handleSubmit() {
             </label>
             <span class="forgot">忘记密码？</span>
           </div>
-
-          <transition name="fade">
-            <p v-if="error" class="error-tip" role="alert">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8" />
-                <path d="M12 7.6v5.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-                <circle cx="12" cy="16.4" r="1.1" fill="currentColor" />
-              </svg>
-              {{ error }}
-            </p>
-          </transition>
 
           <button type="submit" class="submit-btn" :disabled="!canSubmit">
             <span v-if="loading" class="spinner" aria-hidden="true"></span>

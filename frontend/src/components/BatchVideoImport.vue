@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { request } from '../utils/api'
 import { errorMessage, loadWorkData, loading } from '../utils/demo'
 import { batchImportIds, mergeBatchResults, type BatchItem } from '../utils/growth'
+import { watchToast } from '../utils/toast'
 
 const emit = defineEmits<{ busy: [value: boolean] }>()
 const props = defineProps<{ disabled?: boolean; embedded?: boolean }>()
@@ -12,6 +13,7 @@ const rows = ref<BatchItem[]>([])
 const selected = ref<string[]>([])
 const busy = ref(false)
 const error = ref('')
+watchToast(error, 'error')
 const active = ref('')
 const phase = ref<'preview' | 'import'>('preview')
 const labels = { new: '待导入', exists: '已存在（跳过）', imported: '已导入', error: '失败' }
@@ -65,7 +67,6 @@ async function run(ids: string[], mode: 'preview' | 'import') {
       <label>BV 号或包含 BV 号的文本<textarea v-model="text" :disabled="busy || disabled || loading" maxlength="30000" rows="4" placeholder="每行一个或粘贴多条视频链接" @input="reset"></textarea></label>
       <div class="actions"><button type="button" :disabled="busy || disabled || loading" @click="preview">读取批量预览</button><button type="button" :disabled="busy || disabled || loading || !importIds.length" @click="run(importIds, 'import')">确认导入选中项（{{ importIds.length }}）</button><button v-if="failed.length" type="button" :disabled="busy || disabled || loading" @click="run(failed, 'preview')">重试全部失败项（{{ failed.length }}）</button></div>
       <p v-if="busy" role="status">{{ active ? `正在${phase === 'import' ? '导入' : '预览'} ${active}` : '正在读取批量预览…' }}，请勿离开页面。</p>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div v-if="rows.length" class="table-wrap"><table><thead><tr><th>选择</th><th>BV 号</th><th>标题 / 作者</th><th>状态</th><th>失败原因 / 操作</th></tr></thead><tbody><tr v-for="row in rows" :key="row.bvid"><td><input v-model="selected" type="checkbox" :value="row.bvid" :disabled="busy || disabled || loading || row.status !== 'new'" :aria-label="`选择 ${row.bvid}`"></td><td>{{ row.bvid }}</td><td>{{ row.title || '—' }}<small>{{ row.owner_name }}</small></td><td>{{ active === row.bvid ? '处理中…' : labels[row.status] }}</td><td><template v-if="row.status === 'error'"><span class="error">{{ row.error }}</span> <button type="button" :disabled="busy || disabled || loading" @click="run([row.bvid], 'preview')">重试此项</button></template><span v-else>—</span></td></tr></tbody></table></div>
     </div>
   </section>

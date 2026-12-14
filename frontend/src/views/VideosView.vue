@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { request, createResourceLink, formatDuration, videoStatistics, displayStat, statLabels, syncProgressText, type SyncProgress } from '../utils/api'
+import { request, createResourceLink, formatDuration, videoStatistics, displayStat, statLabels } from '../utils/api'
 import { useRoute, useRouter } from 'vue-router'
 import { videoCategories, creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, previewWorkVideo, importWorkVideo, syncWorkLatestVideos, updateWorkVideo, replaceWorkTasks, deleteWorkVideo } from '../utils/demo'
 import type { DemoVideo, ParsedDemoVideo, VideoTask } from '../utils/demo'
 import BatchVideoImport from '../components/BatchVideoImport.vue'
+import { createSyncToast, watchToast } from '../utils/toast'
 
 interface MatrixGroup { id: string; name: string; version: number }
 const matrixGroups = ref<MatrixGroup[]>([])
@@ -18,6 +19,7 @@ const matrixFilter = ref('')
 const matrixMode = ref(false)
 const matrixDialog = ref<'groups' | 'create' | 'join' | 'manage' | null>(null)
 const matrixError = ref('')
+watchToast(matrixError, 'error')
 const matrixAddIds = ref<string[]>([])
 const matrixSearch = ref('')
 const matrixCreatorFilter = ref('')
@@ -143,7 +145,7 @@ function closeEditor() {
 async function loadMatrix() {
   matrixGroups.value = await request<MatrixGroup[]>('/work/matrix-groups')
 }
-onMounted(() => { void loadMatrix().catch(cause => { notice.value = errorMessage(cause) }) })
+onMounted(() => { void loadMatrix().catch(cause => { error.value = errorMessage(cause) }) })
 async function matrixAction(kind: 'create' | 'join' | 'leave' | 'delete', ids = checkedVideos.value) {
   const selected = videos.value.filter(v => ids.includes(v.id))
   const video_versions = Object.fromEntries(selected.map(v => [v.id, v.version]))
@@ -194,12 +196,13 @@ interface BatchDraft { video: DemoVideo; tasks: VideoTask[]; original: string; s
 const batchTasksOpen = ref(false)
 const batchDrafts = ref<BatchDraft[]>([])
 const batchTaskError = ref('')
+watchToast(batchTaskError, 'error')
 const batchSaving = ref(false)
 
 function invertVisibleSelection() {
-  const visible = new Set(filteredVideos.value.map(v => v.id))
+  const visible = new Set(pagedVideos.value.map(v => v.id))
   const next = checkedVideos.value.filter(id => !visible.has(id))
-  for (const video of filteredVideos.value) if (!checkedVideos.value.includes(video.id)) next.push(video.id)
+  for (const video of pagedVideos.value) if (!checkedVideos.value.includes(video.id)) next.push(video.id)
   checkedVideos.value = next
 }
 function openBatchTasks() {
@@ -281,15 +284,15 @@ const batchBusy = ref(false)
 
 const failedImages = ref<Record<string, boolean>>({})
 const busy = ref(false)
-const syncEvents = ref<SyncProgress[]>([])
-const syncingName = ref('')
+let syncErrorReported = false
 let syncController: AbortController | undefined
 onBeforeUnmount(() => syncController?.abort())
-async function operate(action: () => Promise<void>, target = error) {
+async function operate(action: () => Promise<void>, target = error, reportError = true) {
   if (busy.value || batchBusy.value || batchSaving.value || loading.value) return
   busy.value = true
+  syncErrorReported = false
   target.value = ''
-  try { await action() } catch (cause) { target.value = errorMessage(cause) }
+  try { await action() } catch (cause) { if (reportError || !syncErrorReported) target.value = errorMessage(cause) }
   finally { busy.value = false }
 }
 function refresh() {
@@ -320,6 +323,8 @@ const error = ref('')
 const videoInput = ref('')
 const preview = ref<ParsedDemoVideo | null>(null)
 const notice = ref('')
+watchToast(notice, 'success', {clear: true})
+watchToast(error, 'error')
 const selectedCreator = computed(() => creators.value.find(creator => creator.uid === selectedUid.value))
 
 function openAdd() {
@@ -367,20 +372,23 @@ async function syncLatestVideos() {
   }
   const limit = syncLimit.value
   await operate(async () => {
-    syncingName.value = creator.name
-    syncEvents.value = []
+    const syncToast = createSyncToast(creator.name)
     notice.value = ''
     const controller = new AbortController()
     syncController = controller
     try {
       showSync.value = false
-      const count = await syncWorkLatestVideos(creator, limit, event => syncEvents.value.push(event), controller.signal)
+      const count = await syncWorkLatestVideos(creator, limit, syncToast.progress, controller.signal)
       if (controller.signal.aborted) throw new Error('同步已中止')
-      notice.value = `${creator.name} 已同步 ${count} 条视频，跳过 ${syncEvents.value.filter(e => e.stage === 'detail_failed').length} 条。`
+      syncToast.finish(count)
+    } catch (cause) {
+      syncErrorReported = true
+      syncToast.fail(cause)
+      throw cause
     } finally { syncController = undefined }
     await loadWorkData()
     clearSearch()
-  })
+  }, error, false)
 }
 
 const editingVideo = ref<DemoVideo | null>(null)
@@ -388,6 +396,7 @@ const editorMode = ref<'tasks' | 'info'>('tasks')
 const draftTasks = ref<VideoTask[]>([])
 const draftInfo = ref({ title: '', category: '', categoryIds: [] as string[] })
 const editorError = ref('')
+watchToast(editorError, 'error')
 const deletingVideo = ref<DemoVideo | null>(null)
 
 function copyTasks(tasks: VideoTask[]): VideoTask[] {
@@ -539,6 +548,12 @@ const filteredVideos = computed(() => {
     return comparison || a.id.localeCompare(b.id)
   })
 })
+const videoPage = ref(1)
+const videoPageSize = ref(20)
+const videoPageCount = computed(() => Math.max(1, Math.ceil(filteredVideos.value.length / videoPageSize.value)))
+const pagedVideos = computed(() => filteredVideos.value.slice((videoPage.value - 1) * videoPageSize.value, videoPage.value * videoPageSize.value))
+watch([search, selectedUid, categoryFilter, sortBy, matrixFilter, matrixMode, videoPageSize], () => { videoPage.value = 1 })
+watch(videoPageCount, count => { if (videoPage.value > count) videoPage.value = count })
 const creatorNames = computed(() => new Map(creators.value.map((creator) => [creator.uid, creator.name])))
 const menuVideo = ref<DemoVideo | null>(null)
 const videoMenu = ref<HTMLDivElement | null>(null)
@@ -594,7 +609,7 @@ function closeMenuOutside(event: MouseEvent) {
   const target = event.target as Element
   if (!target.closest('[aria-controls="work-video-menu"]') && !videoMenu.value?.contains(target)) closeVideoMenu()
 }
-watch([filteredVideos, search, selectedUid, sortBy, () => route.fullPath, busy, loading], closeVideoMenu)
+watch([filteredVideos, videoPage, search, selectedUid, sortBy, () => route.fullPath, busy, loading], closeVideoMenu)
 onMounted(() => {
   window.addEventListener('click', closeMenuOutside)
   window.addEventListener('scroll', closeVideoMenu, true)
@@ -611,13 +626,7 @@ onBeforeUnmount(() => {
   <main class="videos-page">
     <header class="page-heading"><div><h1>视频管理</h1><p>管理当前账号的视频，可按 UP 主或标题、BV 号筛选</p></div><button class="primary-button" type="button" :disabled="loading || busy || batchBusy" @click="openAdd">＋ 添加视频</button></header>
     <p v-if="loading || (busy && !syncController)" role="status">{{ busy ? '正在处理，请稍候…' : '正在加载…' }}</p>
-    <section v-if="syncingName" class="notice sync-progress" aria-label="同步进度">
-      <strong>{{ syncingName }} · 同步进度</strong><p v-if="busy">离开页面会中止同步，已提交的数据会保留。</p>
-      <ol role="log" aria-live="polite"><li v-for="(event, index) in syncEvents" :key="index">{{ syncProgressText(event) }}</li></ol>
-      <button type="button" class="secondary-button" :disabled="busy" @click="syncingName = ''; syncEvents = []">关闭</button>
-    </section>
-    <p v-if="loadError || error || editorError" class="form-error" role="alert">{{ loadError || error || editorError }} <button :disabled="loading || busy" @click="refresh">刷新数据</button></p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+    <p v-if="loadError" class="form-error" role="alert">{{ loadError }} <button :disabled="loading || busy" @click="refresh">刷新数据</button></p>
     <fieldset :disabled="loading || busy || batchBusy" style="border: 0; margin: 0; padding: 0">
     <section class="panel">
       <div class="filters">
@@ -637,12 +646,18 @@ onBeforeUnmount(() => {
           <label>视频组 <select v-model="matrixFilter"><option value="">全部视频</option><option v-for="g in matrixGroups" :key="g.id" :value="g.id">{{ g.name }}</option></select></label><button type="button" class="secondary-button" @click="openMatrix('groups')">管理视频组</button>
         </div>
       </div>
-      <div class="results-heading"><h2>视频列表</h2><span>当前筛选 <strong>{{ filteredVideos.length }}</strong> 个视频</span></div>
+      <div class="results-heading"><h2>视频列表</h2><span>共 <strong>{{ filteredVideos.length }}</strong> 个视频 · 第 {{ videoPage }} / {{ videoPageCount }} 页</span></div>
       <div v-if="filteredVideos.length" class="table-wrap">
         <table><thead><tr><th>{{ matrixMode ? '选择 / 视频组' : '选择' }}</th><th>视频</th><th>UP 主</th><th>分类</th><th>核心统计</th><th>发布</th><th>内容状态</th><th>任务类型</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="video in filteredVideos" :key="video.id"><td><input v-model="checkedVideos" type="checkbox" :value="video.id" :aria-label="'选择 ' + video.title"><button v-if="matrixMode && video.matrixGroupId" class="matrix-group-link" type="button" @click="openMatrix('manage', video.matrixGroupId)">{{ matrixGroups.find(g => g.id === video.matrixGroupId)?.name ?? '查看视频组' }}</button><span v-else-if="matrixMode">未分组</span></td><td class="video-cell"><div class="video-cell-inner"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span><br v-if="video.categoryIds.length"><span v-for="id in video.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
+          <tbody><tr v-for="video in pagedVideos" :key="video.id"><td><input v-model="checkedVideos" type="checkbox" :value="video.id" :aria-label="'选择 ' + video.title"><button v-if="matrixMode && video.matrixGroupId" class="matrix-group-link" type="button" @click="openMatrix('manage', video.matrixGroupId)">{{ matrixGroups.find(g => g.id === video.matrixGroupId)?.name ?? '查看视频组' }}</button><span v-else-if="matrixMode">未分组</span></td><td class="video-cell"><div class="video-cell-inner"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span><br v-if="video.categoryIds.length"><span v-for="id in video.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
         </table>
       </div>
+      <nav v-if="filteredVideos.length" class="video-pagination" aria-label="视频列表分页">
+        <label>每页 <select v-model.number="videoPageSize"><option :value="10">10 条</option><option :value="20">20 条</option><option :value="50">50 条</option></select></label>
+        <button type="button" :disabled="videoPage <= 1" @click="videoPage--">上一页</button>
+        <span>第 {{ videoPage }} / {{ videoPageCount }} 页</span>
+        <button type="button" :disabled="videoPage >= videoPageCount" @click="videoPage++">下一页</button>
+      </nav>
       <div v-else-if="!loading && !loadError" class="empty-state"><span class="empty-icon" aria-hidden="true">▷</span><h2>没有找到匹配的视频</h2><p>{{ search ? '试试其他标题关键词或 BV 号。' : '当前 UP 主还没有可展示的视频。' }}</p><button v-if="search" class="clear-button" type="button" @click="clearSearch">清除搜索条件</button></div>
     </section>
     </fieldset>
@@ -657,7 +672,7 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="checkedVideos.length || matrixMode" class="bulk-toolbar" role="toolbar" aria-label="批量视频操作">
       <strong>已选 {{ checkedVideos.length }} 个视频</strong>
-      <button type="button" :disabled="busy || loading" @click="invertVisibleSelection">反选当前列表</button>
+      <button type="button" :disabled="busy || loading" @click="invertVisibleSelection">反选当前页</button>
       <button type="button" :disabled="busy || loading || !checkedVideos.length" @click="openBatchTasks">批量配置任务</button>
       <button type="button" class="bulk-delete" :disabled="busy || loading || !checkedVideos.length" @click="deleteSelectedVideos">批量删除</button>
       <button v-if="!matrixMode && !selectedDuplicates.size" type="button" :disabled="busy || loading || !checkedVideos.length" @click="enterMatrixMode">开启视频组功能</button>
@@ -672,7 +687,7 @@ onBeforeUnmount(() => {
       <div v-if="batchTasksOpen" class="modal-overlay">
         <section class="task-modal batch-task-modal" role="dialog" aria-modal="true" aria-labelledby="batch-task-title">
           <header class="modal-heading"><div><span class="detail-eyebrow">批量操作</span><h2 id="batch-task-title">批量配置任务</h2><p>逐个修改视频的任务，保存时仅提交有变动的视频。</p></div><button type="button" class="close-button" :disabled="batchSaving" aria-label="关闭批量任务" @click="batchTasksOpen = false">×</button></header>
-          <p v-if="batchTaskError" class="form-error" role="alert">{{ batchTaskError }}</p>
+
           <div class="batch-video-list">
             <article v-for="draft in batchDrafts" :key="draft.video.id" class="batch-video">
               <header><div><strong>{{ draft.video.title }}</strong><p>{{ authorName(draft.video) }} · {{ draft.video.bvid }}</p></div><span v-if="draft.video.matrixGroupId" class="task-tag">共享任务 · {{ matrixGroups.find(g => g.id === draft.video.matrixGroupId)?.name }}</span></header>
@@ -710,7 +725,7 @@ onBeforeUnmount(() => {
             </div>
             <button class="close-button" type="button" aria-label="关闭视频组弹窗" @click="matrixDialog = null">×</button>
           </header>
-          <p v-if="matrixError" class="form-error" role="alert">{{ matrixError }}</p>
+
 
           <template v-if="matrixDialog === 'groups'">
             <p v-if="!matrixGroups.length" class="matrix-empty">还没有视频组。在列表中勾选不同 UP 主的视频后创建。</p>
@@ -818,7 +833,7 @@ onBeforeUnmount(() => {
           <form class="add-form" @submit.prevent="syncLatestVideos">
             <label>本次同步数量<input v-model.number="syncLimit" type="number" min="1" max="1000" step="1" required :disabled="busy"></label>
             <p class="identity-note">默认 5 条，可输入 1–1000 的整数。仅同步最新视频，不更新账号资料。实际数量以可获取的视频为准，无视频时同步 0 条。</p>
-            <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+
             <div class="form-actions"><button class="secondary-button" type="button" @click="showSync = false">取消</button><button class="primary-button" type="submit" :disabled="busy">开始同步</button></div>
           </form>
         </section>
@@ -841,7 +856,7 @@ onBeforeUnmount(() => {
               <dl><dt>视频标题</dt><dd>{{ preview.video.title }}</dd><dt>BV 号</dt><dd>{{ preview.video.bvid }}</dd><dt>UP 主</dt><dd>{{ preview.creator.name }}</dd><dt>UID</dt><dd>{{ preview.creator.uid }}</dd><dt>B站分区 / 发布日期</dt><dd>{{ preview.video.category }} / {{ new Date(preview.video.publishedAt).toLocaleString('zh-CN') }}</dd><dt>播放</dt><dd>{{ preview.video.views }}</dd></dl>
               <p>{{ creators.some(creator => creator.uid === preview?.creator.uid) ? '将关联已有 UP 主。' : '确认后将自动导入这位 UP 主。' }}新视频任务默认为待配置。</p>
             </section>
-            <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+
             <div class="form-actions"><button type="button" class="secondary-button" @click="showAdd = false">取消</button><button type="submit" class="primary-button">{{ preview ? '确认导入' : '读取预览' }}</button></div>
           </form>
         </section>
@@ -929,7 +944,7 @@ onBeforeUnmount(() => {
               </fieldset>
               <div class="task-add-actions"><button class="secondary-button" type="button" @click="addTask('qwen-office')">添加千问办公 Skill</button><button class="secondary-button" type="button" @click="addTask('cloud-drive')">添加网盘分享</button></div>
             </template>
-            <p v-if="editorError" class="form-error" role="alert">{{ editorError }} <button type="button" @click="refresh">刷新数据并重新编辑</button></p>
+            <button v-if="editorError" type="button" @click="refresh">刷新数据并重新编辑</button>
             <div class="form-actions editor-actions"><button class="secondary-button" type="button" @click="closeEditor">取消</button><button class="primary-button" type="submit">保存</button></div>
           </form>
         </section>
@@ -938,7 +953,7 @@ onBeforeUnmount(() => {
         <section class="task-modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title" aria-describedby="delete-modal-description">
           <header class="modal-heading"><h2 id="delete-modal-title">删除视频</h2><button class="close-button" type="button" aria-label="关闭删除确认" @click="deletingVideo = null">×</button></header>
           <p id="delete-modal-description" class="delete-description">确认删除“{{ deletingVideo.title }}”（{{ deletingVideo.bvid }}）及其任务？此操作无法撤销。</p>
-          <p v-if="error" class="form-error" role="alert">{{ error }} <button @click="refresh">刷新数据</button></p>
+          <button v-if="error" type="button" @click="refresh">刷新数据</button>
           <div class="form-actions"><button class="secondary-button" type="button" @click="deletingVideo = null">取消</button><button class="danger-button" type="button" @click="confirmDelete">确认删除</button></div>
         </section>
       </div>
@@ -948,6 +963,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.video-pagination { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; padding-top: 16px; color: #52636c; font-size: 12px; }.video-pagination label { display: flex; align-items: center; gap: 6px; }.video-pagination select, .video-pagination button { min-height: 34px; padding: 5px 10px; border: 1px solid #171717; border-radius: 4px; background: #fff; color: #171717; font: inherit; }.video-pagination button { cursor: pointer; font-weight: 700; }.video-pagination button:hover:not(:disabled) { background: #e1f6ff; }.video-pagination button:disabled { opacity: .4; cursor: default; }
 .matrix-dialog.create-dialog { width: min(100%, 1040px); }
 .create-layout { display: grid; grid-template-columns: minmax(280px, .9fr) minmax(0, 1.1fr); gap: 14px; padding-top: 16px; }
 .create-selected, .create-picker { min-width: 0; padding: 14px; border: 1px solid #bed0d6; border-radius: 5px; background: #fff; }

@@ -11,6 +11,7 @@ const source = readFileSync(new URL('./RuntimeLogDetails.vue', import.meta.url),
 const { descriptor } = parse(source)
 const compiled = compileScript(descriptor, { id: 'runtime-log-test', inlineTemplate: true }).content
   .replace(/import RuntimeLogJson from ['"].\/RuntimeLogJson.vue['"]/, 'const RuntimeLogJson = { render: () => null }')
+  .replace(/import \{ showToast \} from ['"]\.\.\/utils\/toast['"]/, 'const showToast = () => {}')
   .replace(/from ["']vue["']/g, `from '${import.meta.resolve('vue')}'`)
 const code = ts.transpileModule(compiled, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext } }).outputText
 const { default: component } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)

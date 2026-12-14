@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { currentUser } from '../utils/auth'
+import ProxyPoolSettings from '../components/ProxyPoolSettings.vue'
 import { ApiError, request } from '../utils/api'
+import { watchToast } from '../utils/toast'
 
 type TextKey = 'brand_name' | 'download_url' | 'download_url_macos' | 'h5_url' | 'official_url' | 'toy_short_url' | 'banner_headline' | 'banner_title'
   | 'banner_desc' | 'banner_tag' | 'banner_pill1' | 'banner_pill2' | 'banner_foot' | 'banner_btn'
@@ -35,13 +38,15 @@ const modalFields: TextField[] = [
   { key: 'modal_btn', label: '弹窗按钮文案', max: 200 },
   { key: 'os_text', label: '设备版本提示', max: 500 },
 ]
-const activeTab = ref<'overview' | 'qwen'>('overview')
+const activeTab = ref<'overview' | 'qwen' | 'proxy'>('overview')
 const config = ref<QwenConfig | null>(null)
 const loading = ref(false)
 const saving = ref(false)
 const conflict = ref(false)
 const error = ref('')
 const notice = ref('')
+watchToast(notice, 'success', {clear: true})
+watchToast(error, 'error')
 
 async function refresh() {
   if (loading.value || saving.value) return
@@ -90,7 +95,9 @@ onMounted(() => { void refresh() })
     <nav class="settings-tabs" aria-label="站点设置分类">
       <button type="button" :class="{ active: activeTab === 'overview' }" :aria-current="activeTab === 'overview' ? 'page' : undefined" aria-controls="overview-panel" @click="activeTab = 'overview'">站点概览</button>
       <button type="button" :class="{ active: activeTab === 'qwen' }" :aria-current="activeTab === 'qwen' ? 'page' : undefined" aria-controls="qwen-panel" @click="activeTab = 'qwen'">千问办公</button>
+      <button v-if="currentUser.is_admin" type="button" :class="{ active: activeTab === 'proxy' }" :aria-current="activeTab === 'proxy' ? 'page' : undefined" aria-controls="proxy-panel" @click="activeTab = 'proxy'">代理池</button>
     </nav>
+    <div v-if="currentUser.is_admin && activeTab === 'proxy'" id="proxy-panel"><ProxyPoolSettings /></div>
 
     <section v-show="activeTab === 'overview'" id="overview-panel" class="module-panel" aria-labelledby="overview-title">
       <div class="panel-heading">
@@ -102,8 +109,7 @@ onMounted(() => { void refresh() })
 
     <div v-show="activeTab === 'qwen'" id="qwen-panel" aria-label="千问办公配置">
     <p v-if="loading || saving" class="notice" role="status">{{ saving ? '正在保存配置…' : '正在加载配置…' }}</p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="conflict && error" class="error" role="alert">{{ error }}</p>
     <p v-if="!config && !loading" class="empty-hint">配置尚未加载，请点击“刷新配置”重试。</p>
 
     <form v-if="config" @submit.prevent="save" @input="notice = ''">

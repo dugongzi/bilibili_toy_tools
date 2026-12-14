@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import RuntimeLogJson from './RuntimeLogJson.vue'
+import { showToast } from '../utils/toast'
 
 interface HTTPBody {
   text: string; encoding: string; observed_bytes: number; captured_bytes: number
@@ -17,9 +18,8 @@ const props = defineProps<{ entry: RuntimeLog }>()
 const isSkillFailure = computed(() => props.entry.message === 'Skill 错误访问')
 const activeTab = ref<'request' | 'response'>(isSkillFailure.value ? 'request' : 'response')
 const raw = ref(false)
-const copyStatus = ref('')
 watch(() => props.entry.id, () => {
-  copyStatus.value = ''; raw.value = false
+  raw.value = false
   activeTab.value = isSkillFailure.value ? 'request' : 'response'
 })
 const http = computed(() => props.entry.http)
@@ -93,8 +93,8 @@ const missingBody = computed(() => http.value?.detailed_logging === false
 async function copyDetails() {
   try {
     await navigator.clipboard.writeText(JSON.stringify(props.entry, null, 2))
-    copyStatus.value = '已复制完整日志'
-  } catch { copyStatus.value = '复制失败，请手动选择文本复制' }
+    showToast('已复制完整日志', 'success')
+  } catch { showToast('复制失败，请手动选择文本复制', 'error') }
 }
 </script>
 
@@ -109,7 +109,7 @@ async function copyDetails() {
         </template>
         <strong v-else>日志详情</strong>
       </div>
-      <div class="actions"><span role="status">{{ copyStatus }}</span><button type="button" @click="raw = !raw">{{ raw ? '结构化查看' : '查看原文' }}</button><button type="button" @click="copyDetails">复制完整日志</button></div>
+      <div class="actions"><button type="button" @click="raw = !raw">{{ raw ? '结构化查看' : '查看原文' }}</button><button type="button" @click="copyDetails">复制完整日志</button></div>
     </div>
     <div v-if="http" class="request-url">{{ http.url }}</div>
     <div class="context"><span>{{ entry.time }}</span><span>{{ entry.logger }}</span><span v-if="entry.request_id">请求 ID {{ entry.request_id }}</span></div>

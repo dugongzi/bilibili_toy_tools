@@ -13,6 +13,7 @@ import {
 import qwenworkLogo from './assets/qwenwork-logo.png'
 import {apiFetch} from './api'
 import {formatDateTime} from './date-time.mjs'
+import ToastNotice from './components/ToastNotice.vue'
 
 type Resource = {
   id: string;
@@ -507,6 +508,21 @@ const selected = ref<Resource | null>(null)
 const dialog = ref<HTMLElement | null>(null)
 const claim = ref<Claim | null>(null)
 const claimStatus = ref('')
+const toastMessage = ref('')
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+function showToast(message: string) {
+  toastMessage.value = message
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { toastMessage.value = '' }, 5000)
+}
+watch(claimStatus, message => {
+  if (!message) return
+  showToast(message)
+  claimStatus.value = ''
+}, {flush: 'sync'})
+watch(claim, value => {
+  if (value) showToast(value.local_preview ? '本地调试，已跳过三连检测' : '关注与三连检查已通过，领取成功')
+})
 const claiming = ref(false)
 const downloading = ref<string | null>(null)
 const downloadOS = ref<'windows' | 'macos'>('windows')
@@ -755,9 +771,12 @@ async function copyTaskGuide(task: Task, automatic = false) {
     }
   }
   if (copied && version === modalVersion && selected.value) track('prompt_copy', selected.value.id)
-  if (version === modalVersion) claimStatus.value = copied
-      ? '已复制完整提示词，请粘贴到千问办公电脑端新任务中。'
-      : automatic ? '已获取提示词，自动复制未完成，请点击「点击复制」。' : '复制失败，请检查浏览器剪贴板权限后点击「点击复制」重试。'
+  if (version === modalVersion) {
+    claimStatus.value = ''
+    showToast(copied
+        ? '已复制完整提示词，请粘贴到千问办公电脑端新任务中。'
+        : automatic ? '已获取提示词，自动复制未完成，请点击「点击复制」。' : '复制失败，请检查浏览器剪贴板权限后点击「点击复制」重试。')
+  }
 }
 
 async function downloadAndUnlock(task: Task) {
@@ -862,6 +881,7 @@ watch([selected, rankingOpen], ([resource, showRanking]) => {
 })
 onBeforeUnmount(() => {
   clearInterval(recommendationRefreshTimer)
+  if (toastTimer) clearTimeout(toastTimer)
   modalVersion += 1
   rankingVersion += 1
   recommendationObservers.forEach(observer => observer.disconnect())
@@ -873,6 +893,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <ToastNotice v-model:message="toastMessage" />
   <svg class="icon-definitions" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <symbol id="i-arrow" viewBox="0 0 24 24">
@@ -1196,12 +1217,7 @@ onBeforeUnmount(() => {
           </div>
           <p class="helper">完成后返回页面可自动重检，也可点击上方按钮重新检测。</p>
         </div>
-        <p v-if="claimStatus" class="helper" role="status">{{ claimStatus }}</p>
         <template v-if="claim">
-          <div class="success-note" role="status">{{
-              claim.local_preview ? '本地调试，已跳过三连检测' : '关注与三连检查已通过，领取成功'
-            }}
-          </div>
           <p class="helper">累计三连 {{ claim.triple_count ?? '暂不可用' }}<span
               v-if="claim.triple_count !== null"> 次</span> ·
             {{ claim.identity_available ? '身份可用，可累计去重三连' : '身份不可用，本次不关联累计身份' }}</p>

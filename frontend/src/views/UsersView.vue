@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { users, loadUsers, saveUserRecord, canManageUsers, type ManagedUser } from '../utils/users'
 import { currentUser, restoreSession } from '../utils/auth'
 import { errorMessage } from '../utils/demo'
+import { watchToast } from '../utils/toast'
 
 const busy = ref(false)
 const loading = ref(false)
@@ -22,6 +23,8 @@ const name = ref('')
 const email = ref('')
 const password = ref('')
 const error = ref('')
+watchToast(notice, 'success', {clear: true})
+watchToast(error, 'error')
 
 function openDialog(user?: ManagedUser) {
   editingUser.value = user ? { ...user } : undefined
@@ -99,8 +102,6 @@ async function saveUser() {
     </header>
 
     <p v-if="loading || busy" class="notice" role="status">{{ busy ? '正在保存…' : '正在加载…' }}</p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
     <button :disabled="loading || busy" @click="refresh">刷新数据</button>
     <p v-if="!loading && !error && !users.length">暂无用户。</p>
     <fieldset :disabled="loading || busy" style="border: 0; padding: 0; margin: 0">
@@ -128,7 +129,7 @@ async function saveUser() {
           <label>姓名<input v-model="name" type="text" placeholder="请输入姓名" /></label>
           <label>邮箱<input v-model="email" type="email" placeholder="请输入邮箱" autocomplete="off" /></label>
           <label>密码<input v-model="password" type="password" :placeholder="editingId ? '留空则保留原密码' : '请输入密码'" autocomplete="new-password" /></label>
-          <p v-if="error" class="error" role="alert">{{ error }} <button type="button" @click="refresh">刷新数据并重新编辑</button></p>
+          <button v-if="error" type="button" @click="refresh">刷新数据并重新编辑</button>
           <div class="dialog-actions">
             <button class="secondary" type="button" @click="dialogOpen = false">取消</button>
             <button class="primary" type="submit">保存</button>

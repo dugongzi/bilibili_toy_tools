@@ -21,6 +21,7 @@ export function parseCreatorUid(input: string) {
   let url: URL
   try { url = new URL(input.trim()) } catch { throw new Error('请输入完整的 UP 主主页链接。') }
   const match = url.pathname.match(/^\/(\d{1,32})\/?$/)
+  if (['bili2233.cn', 'www.bili2233.cn', 'b23.tv'].includes(url.hostname)) return input.trim()
   if (!['http:', 'https:'].includes(url.protocol) || url.hostname !== 'space.bilibili.com' || url.port || url.username || url.password || !match || normalizeUid(match[1]) === '0') {
     throw new Error('请输入有效的 space.bilibili.com/数字UID 主页链接。')
   }
@@ -105,11 +106,12 @@ export function createBenchmarkStore() {
     return streamSync(`/benchmark/creators/${creator.id}/sync?version=${creator.version}&limit=${limit}`, onProgress, signal)
   }
   async function importBenchmarkVideo(uid: string, bvid: string) { await saveRecord('/benchmark/videos/import', { creator_id: findCreator(uid).id, bvid }, false) }
+  async function importBenchmarkVideosBatch(inputs: string[]) { return request<{ results: { input: string; bvid?: string; status: 'imported' | 'exists' | 'failed'; creator_uid?: string; creator_name?: string; error?: string }[] }>('/benchmark/videos/import-batch', 'POST', { inputs }) }
   async function createBenchmarkCategory(name: string) { await saveRecord('/benchmark/categories', { name }, false) }
   async function renameBenchmarkCategory(id: string, name: string) { await saveRecord(`/benchmark/categories/${id}`, { name, version: findCategory(id).version }, true) }
   async function deleteBenchmarkCategory(id: string) { return request<{ affected_creators: number }>(`/benchmark/categories/${id}?version=${findCategory(id).version}`, 'DELETE') }
   return { benchmarkCreators, benchmarkCategories, benchmarkVideoCategories, benchmarkVideos, benchmarkIdentity, summary, resourceErrors, videoTotal, loadBenchmarkData, loadVideos,
-    addBenchmarkCreator, createBenchmarkCreatorManually, refreshBenchmarkCreator, updateBenchmarkCreator, deleteBenchmarkCreator, syncBenchmarkCreator, importBenchmarkVideo, createBenchmarkCategory, renameBenchmarkCategory, deleteBenchmarkCategory }
+    addBenchmarkCreator, createBenchmarkCreatorManually, refreshBenchmarkCreator, updateBenchmarkCreator, deleteBenchmarkCreator, syncBenchmarkCreator, importBenchmarkVideo, importBenchmarkVideosBatch, createBenchmarkCategory, renameBenchmarkCategory, deleteBenchmarkCategory }
 }
 export async function updateBenchmarkVideo(video: BenchmarkVideo, title: string, category: string, categoryIds: string[] = video.categoryIds) {
   await saveRecord(`/benchmark/videos/${video.id}`, { title, category, category_ids: categoryIds, version: video.version }, true)

@@ -3,11 +3,14 @@ import { computed, onMounted, ref } from 'vue'
 import { request, ApiError } from '../utils/api'
 import { creators, videos, loadError, loading, refreshWorkData, errorMessage } from '../utils/demo'
 import { validateRecommendation, recommendationConflicts, type RecommendationInput, type RecommendationScheme, type RecommendationRule } from '../utils/growth'
+import { watchToast } from '../utils/toast'
 
 const schemes = ref<RecommendationScheme[]>([])
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
+watchToast(notice, 'success', {clear: true})
+watchToast(error, 'error')
 const draft = ref<RecommendationInput | null>(null)
 const editing = ref<RecommendationScheme | null>(null)
 const deleting = ref<RecommendationScheme | null>(null)
@@ -92,7 +95,7 @@ onMounted(() => { void refresh() })
 <template>
   <div class="recommendations-page">
     <header><div><h1>推荐方案</h1><p>为多位作者配置推荐规则，同一作者最多启用一个方案。</p></div><div class="actions"><button :disabled="busy || loading" @click="refresh">刷新数据</button><button :disabled="busy || loading" @click="open()">新建方案</button></div></header>
-    <p v-if="busy" role="status">正在处理…</p><p v-if="error || loadError" class="error" role="alert">{{ error || loadError }}</p><p v-if="notice" role="status">{{ notice }}</p>
+    <p v-if="busy" role="status">正在处理…</p><p v-if="loadError" class="error" role="alert">{{ loadError }}</p>
     <section class="panel"><p v-if="!busy && !schemes.length">暂无推荐方案。</p><div class="table-wrap"><table v-if="schemes.length"><thead><tr><th>名称</th><th>状态</th><th>作者</th><th>数量 / 规则</th><th>操作</th></tr></thead><tbody><tr v-for="scheme in schemes" :key="scheme.id"><td>{{ scheme.name }}</td><td>{{ scheme.enabled ? '启用' : '停用' }} · {{ scheme.allow_cross_creator ? '允许跨账号' : '仅本账号' }}</td><td>{{ scheme.creator_ids.map(id => creators.find(creator => creator.id === id)?.name ?? '已删除作者').join('、') }}</td><td>{{ scheme.count }} 条 · {{ scheme.rules.map(rule => `${labels[rule.kind]} ${rule.quota != null ? `${rule.quota} 个` : `${rule.probability}%（旧方案）`}`).join(' / ') }}</td><td><div class="actions"><button :disabled="busy" @click="open(scheme)">编辑</button><button class="danger" :disabled="busy" @click="deleting = scheme; error = ''">删除</button></div></td></tr></tbody></table></div></section>
     <section v-if="draft" class="panel" aria-labelledby="editor-title">
       <h2 id="editor-title">{{ editing ? '编辑推荐方案' : '新建推荐方案' }}</h2>
@@ -125,11 +128,11 @@ onMounted(() => { void refresh() })
         </fieldset>
         <p>最新与最火从当前资源页作者的视频中选择，最火按所选天数的领取人数排序。各规则先满足固定名额，全批视频去重。候选不足时先由其他已启用规则补足，仍有空位则自动补入当前作者其他已配置任务的视频，按最新优先排列。排除当前领取视频，总候选不足时实际数量会减少。</p>
         <button type="button" :disabled="draft.rules.length >= 100" @click="addRule">添加规则</button>
-        <p v-if="error" class="error" role="alert">{{ error }}</p>
+
         <div class="actions"><button type="button" @click="draft = null">取消</button><button v-if="editing" type="button" @click="reloadEditor">刷新并重新编辑</button><button type="submit" :disabled="quotaTotal !== draft.count || !!conflicts.length">保存方案</button></div>
       </fieldset></form>
     </section>
-    <div v-if="deleting" class="overlay"><section class="panel confirm" role="dialog" aria-modal="true" aria-labelledby="delete-title"><h2 id="delete-title">删除推荐方案</h2><p>确认删除“{{ deleting.name }}”？此操作无法撤销。</p><p v-if="error" class="error" role="alert">{{ error }}</p><div class="actions"><button :disabled="busy" @click="deleting = null">取消</button><button class="danger" :disabled="busy" @click="remove">确认删除</button></div></section></div>
+    <div v-if="deleting" class="overlay"><section class="panel confirm" role="dialog" aria-modal="true" aria-labelledby="delete-title"><h2 id="delete-title">删除推荐方案</h2><p>确认删除“{{ deleting.name }}”？此操作无法撤销。</p><div class="actions"><button :disabled="busy" @click="deleting = null">取消</button><button class="danger" :disabled="busy" @click="remove">确认删除</button></div></section></div>
   </div>
 </template>
 

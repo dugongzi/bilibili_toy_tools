@@ -4,8 +4,10 @@ import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import { workspaces } from '../router'
 import { clearSession, currentUser } from '../utils/auth'
+import { watchToast } from '../utils/toast'
 
 const logoutError = ref('')
+watchToast(logoutError, 'error')
 const loggingOut = ref(false)
 
 const route = useRoute()
@@ -72,7 +74,6 @@ async function logout() {
         <button aria-controls="admin-navigation" class="mobile-toggle icon-button" aria-label="打开导航" :aria-expanded="mobileOpen" @click="mobileOpen = !mobileOpen">☰</button>
         <div class="breadcrumb"><span>管理后台</span><span class="separator">/</span><strong>{{ title }}</strong></div>
         <div class="topbar-right">
-          <span v-if="logoutError" class="demo-label" role="alert">{{ logoutError }}</span>
           <div class="account-area">
             <button class="account-button" :aria-expanded="accountOpen" @click="accountOpen = !accountOpen">
               <span class="account-avatar">{{ currentUser.name.slice(0, 1) || '用' }}</span><span class="account-name">{{ currentUser.name }}</span><span class="chevron">⌄</span>

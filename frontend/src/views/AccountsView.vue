@@ -1,26 +1,26 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { syncProgressText, type SyncProgress } from '../utils/api'
 import { RouterLink } from 'vue-router'
 import { creatorCategories, creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, importWorkCreator, createWorkCreatorManually, refreshWorkCreator, renameWorkCreator, deleteWorkCreator, syncWorkLatestVideos } from '../utils/demo'
 import { parseCreatorUid } from '../utils/benchmark'
+import { createSyncToast, watchToast } from '../utils/toast'
 
 const busy = ref(false)
-const syncEvents = ref<SyncProgress[]>([])
-const syncingName = ref('')
+let syncErrorReported = false
 let syncController: AbortController | undefined
 onBeforeUnmount(() => syncController?.abort())
 const failedAvatars = ref<Record<string, string>>({})
-async function operate(action: () => Promise<void>) {
+async function operate(action: () => Promise<void>, reportError = true) {
   if (busy.value || loading.value) return
   busy.value = true
+  syncErrorReported = false
   error.value = ''
   try {
     await action()
     closeDialogs()
     await loadWorkData()
   } catch (cause) {
-    error.value = errorMessage(cause)
+    if (reportError || !syncErrorReported) error.value = errorMessage(cause)
   } finally { busy.value = false }
 }
 
@@ -28,6 +28,8 @@ const showImport = ref(false)
 const form = reactive({ link: '', manual: false, name: '', avatar: '' })
 const error = ref('')
 const notice = ref('')
+watchToast(notice, 'success', {clear: true})
+watchToast(error, 'error')
 const editingUid = ref<string | null>(null)
 const deletingUid = ref<string | null>(null)
 const editName = ref('')
@@ -120,18 +122,21 @@ async function syncCreator() {
   const name = creator.name
   const limit = syncLimit.value
   await operate(async () => {
-    syncingName.value = name
-    syncEvents.value = []
+    const syncToast = createSyncToast(name)
     notice.value = ''
     const controller = new AbortController()
     syncController = controller
     try {
       syncUid.value = null
-      const count = await syncWorkLatestVideos(creator, limit, event => syncEvents.value.push(event), controller.signal)
+      const count = await syncWorkLatestVideos(creator, limit, syncToast.progress, controller.signal)
       if (controller.signal.aborted) throw new Error('同步已中止')
-      notice.value = `${name} 已同步 ${count} 条视频，跳过 ${syncEvents.value.filter(e => e.stage === 'detail_failed').length} 条。`
+      syncToast.finish(count)
+    } catch (cause) {
+      syncErrorReported = true
+      syncToast.fail(cause)
+      throw cause
     } finally { syncController = undefined }
-  })
+  }, false)
 }
 </script>
 
@@ -142,13 +147,8 @@ async function syncCreator() {
       <button class="primary-button" type="button" :disabled="loading || busy" @click="openImport">＋ 导入 UP 主</button>
     </header>
     <p v-if="loading || (busy && !syncController)" role="status">{{ busy ? '正在处理，请稍候…' : '正在加载…' }}</p>
-    <section v-if="syncingName" class="notice sync-progress" aria-label="同步进度">
-      <div><strong>{{ syncingName }} · 同步进度</strong><p v-if="busy">离开页面会中止同步，已提交的数据会保留。</p><ol role="log" aria-live="polite"><li v-for="(event, index) in syncEvents" :key="index">{{ syncProgressText(event) }}</li></ol></div>
-      <button type="button" :disabled="busy" @click="syncingName = ''; syncEvents = []">关闭</button>
-    </section>
-    <div v-if="loadError || error" class="storage-error" role="alert">{{ loadError || error }} <button :disabled="loading || busy" @click="closeDialogs(); refreshWorkData()">刷新数据</button></div>
+    <div v-if="loadError" class="storage-error" role="alert">{{ loadError }} <button :disabled="loading || busy" @click="closeDialogs(); refreshWorkData()">刷新数据</button></div>
     <fieldset :disabled="loading || busy" style="border: 0; padding: 0; margin: 0">
-    <div v-if="notice" class="notice" role="status"><span>{{ notice }}</span><button type="button" aria-label="关闭提示" @click="notice = ''">×</button></div>
     <label class="category-filter">账号分类 <select v-model="categoryFilter"><option value="">全部分类</option><option v-if="categoryFilter && !creatorCategories.some(item => item.id === categoryFilter)" :value="categoryFilter">原筛选分类已删除</option><option v-for="category in creatorCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
     <section class="account-grid" aria-label="UP 主列表">
       <article v-for="creator in filteredCreators" :key="creator.uid" class="account-card">
@@ -186,7 +186,7 @@ async function syncCreator() {
           <label for="sync-limit">本次同步数量</label>
           <input id="sync-limit" v-model.number="syncLimit" type="number" min="1" max="1000" step="1" required :disabled="busy">
           <p class="demo-hint">默认 5 条，可输入 1–1000 的整数。详情失败会跳过并记录，成功的视频继续保存。完整账号资料请使用“刷新资料”。</p>
-          <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+
           <footer class="dialog-actions"><button class="secondary-button" type="button" @click="syncUid = null">取消</button><button class="primary-button" type="submit" :disabled="busy">开始同步</button></footer>
         </form>
       </section>
@@ -204,7 +204,7 @@ async function syncCreator() {
             <label for="manual-avatar">头像地址（可选）</label>
             <input id="manual-avatar" v-model="form.avatar" type="url" maxlength="2048">
           </template>
-          <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+
           <p class="demo-hint">支持 UID 或 UP 主主页链接。自动获取失败可勾选手动创建，后续可单独刷新完整资料。</p>
           <footer class="dialog-actions"><button class="secondary-button" type="button" @click="showImport = false">取消</button><button class="primary-button" type="submit">确认导入</button></footer>
         </form>
@@ -226,7 +226,7 @@ async function syncCreator() {
             <p v-if="!creatorCategories.length" class="demo-hint">暂无账号分类，请先在分类管理页创建。</p>
           </fieldset>
           <p class="demo-hint">分类在独立的分类管理页维护。</p>
-          <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+
           <footer class="dialog-actions"><button class="secondary-button" type="button" @click="closeDialogs">取消</button><button class="primary-button" type="submit">确认</button></footer>
         </form>
       </section>
@@ -235,7 +235,7 @@ async function syncCreator() {
       <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-description">
         <header class="dialog-heading"><h2 id="delete-title">删除 UP 主</h2><button class="close-button" type="button" aria-label="关闭" @click="closeDialogs">×</button></header>
         <p id="delete-description" class="delete-description">确认删除 {{ selectedCreator.name }}？其关联的 {{ videoCounts.get(selectedCreator.uid) ?? 0 }} 条视频也将被删除。</p>
-        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+
         <footer class="dialog-actions"><button v-if="error" class="secondary-button" type="button" @click="closeDialogs(); refreshWorkData()">刷新数据</button><button class="secondary-button" type="button" @click="closeDialogs">取消</button><button class="primary-button" type="button" @click="deleteCreator">确认删除</button></footer>
       </section>
     </div>

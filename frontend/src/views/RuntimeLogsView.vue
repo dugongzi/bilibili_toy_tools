@@ -3,6 +3,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { request } from '../utils/api'
 import { currentUser } from '../utils/auth'
 import RuntimeLogDetails, { type RuntimeLog } from '../components/RuntimeLogDetails.vue'
+import { watchToast } from '../utils/toast'
 
 const expanded = ref<string | null>(null)
 const actionMenu = ref<HTMLElement | null>(null)
@@ -11,6 +12,7 @@ const configLoading = ref(false)
 const configSaving = ref(false)
 const configError = ref('')
 const configStatus = ref('')
+watchToast(configStatus, 'success', {clear: true})
 let configRequest = 0
 async function loadConfig() {
   if (!currentUser.value.is_admin || configSaving.value) return
@@ -72,6 +74,7 @@ const logScroll = ref<HTMLElement | null>(null)
 const terminal = ref<HTMLElement | null>(null)
 const fullscreen = ref(false)
 const fullscreenError = ref('')
+watchToast(fullscreenError, 'error')
 function syncFullscreen() { fullscreen.value = document.fullscreenElement === terminal.value }
 async function toggleFullscreen() {
   fullscreenError.value = ''
@@ -208,8 +211,6 @@ onUnmounted(() => {
         </div>
       </div>
       <p v-if="configError" class="storage-warning error" role="alert">{{ configError }}</p>
-      <p v-if="configStatus" class="storage-warning" role="status">{{ configStatus }}</p>
-      <p v-if="fullscreenError" class="storage-warning" role="alert">{{ fullscreenError }}</p>
       <p v-if="loading && !logs" class="state" role="status">正在读取日志批文件…</p>
       <div v-if="error" :class="logs ? 'storage-warning error' : 'state error'" role="alert">
         <p>{{ error }}</p>

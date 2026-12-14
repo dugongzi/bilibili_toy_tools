@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { allRecords, request, saveRecord } from '../utils/api'
+import { watchToast } from '../utils/toast'
 
 interface Category { id: string; name: string; version: number; associated_count: number }
 const route = useRoute()
@@ -18,6 +19,8 @@ const busy = ref(false)
 const loading = ref(false)
 const error = ref('')
 const notice = ref('')
+watchToast(notice, 'success', {clear: true})
+watchToast(error, 'error')
 let sequence = 0
 const path = computed(() => `/${space.value}/categories`)
 async function load() {
@@ -93,7 +96,6 @@ async function remove() {
 <template>
   <main class="categories-page">
     <header><div><h1>分类管理</h1><p>{{ space === 'work' ? '仅当前用户可见，各用户独立管理。' : '已登录用户共享对标分类。' }}账号分类与视频分类分别管理，可多选关联。</p></div><button :disabled="busy || loading" @click="load">刷新数据</button></header>
-    <div v-if="error" class="error" role="alert">{{ error }}</div><p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <section class="panel">
       <div class="toolbar"><label>分类类型<select v-model="kind" :disabled="busy"><option value="creator">账号分类</option><option value="video">视频分类</option></select></label><button class="primary" type="button" :disabled="busy || loading" @click="openCreate">创建分类</button></div>
       <form v-if="editing" @submit.prevent="save"><label>重命名分类<input v-model="name" maxlength="120" required :disabled="busy || loading"></label><button class="primary" :disabled="busy || loading">保存</button><button type="button" :disabled="busy" @click="editing = null; name = ''">取消编辑</button></form>
@@ -107,12 +109,12 @@ async function remove() {
         <form class="create-form" @submit.prevent="create">
           <label>分类名称<input v-model="createName" maxlength="120" required :disabled="busy || loading"></label>
           <label>分类类型<select v-model="createKind" :disabled="busy || loading"><option value="creator">账号分类</option><option value="video">视频分类</option></select></label>
-          <p v-if="error" class="error" role="alert">{{ error }}</p>
+
           <footer><button type="button" :disabled="busy" @click="closeCreate">取消</button><button class="primary" type="submit" :disabled="busy || loading">{{ busy ? '正在创建…' : '创建分类' }}</button></footer>
         </form>
       </section>
     </div>
-    <div v-if="deleting" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-category-title"><h2 id="delete-category-title">删除分类</h2><p>确认删除“{{ deleting.name }}”？当前关联 {{ deleting.associated_count }} 个{{ kind === 'creator' ? '账号' : '视频' }}。删除仅解除分类关联，保留账号和视频。</p><p v-if="error" class="error" role="alert">{{ error }}</p><footer><button :disabled="busy" @click="deleting = null">取消</button><button class="primary" :disabled="busy || loading" @click="remove">确认删除</button></footer></section></div>
+    <div v-if="deleting" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-category-title"><h2 id="delete-category-title">删除分类</h2><p>确认删除“{{ deleting.name }}”？当前关联 {{ deleting.associated_count }} 个{{ kind === 'creator' ? '账号' : '视频' }}。删除仅解除分类关联，保留账号和视频。</p><footer><button :disabled="busy" @click="deleting = null">取消</button><button class="primary" :disabled="busy || loading" @click="remove">确认删除</button></footer></section></div>
   </main>
 </template>
 
