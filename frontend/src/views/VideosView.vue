@@ -58,6 +58,7 @@ const createReady = computed(() => matrixSelected.value.length >= 2 && !selected
   && matrixSelected.value.every(video => !video.matrixGroupId) && !!matrixName.value.trim()
   && matrixSelected.value.some(video => video.id === matrixSource.value))
 const selectedHasTasks = computed(() => matrixSelected.value.some(video => video.tasks.length > 0))
+const createSourceVideo = computed(() => matrixSelected.value.find(video => video.id === matrixSource.value))
 function updateDefaultTaskSource() {
   const selected = matrixSelected.value
   const current = selected.find(video => video.id === matrixSource.value)
@@ -734,6 +735,15 @@ onBeforeUnmount(() => {
                   <label>视频组名称<input v-model.trim="matrixName" maxlength="200" placeholder="例如：第 12 期 AI 办公"></label>
                   <label>共享任务来源<select v-model="matrixSource" @change="matrixSourceManuallyChosen = true"><option value="">请选择来源视频</option><option v-for="video in matrixSelected" :key="video.id" :value="video.id">{{ authorName(video) }} · {{ video.title }}（{{ video.tasks.length }} 项任务）</option></select></label>
                   <p>整组使用来源视频的任务。各视频原有任务会保留，退出组后恢复。</p>
+                  <section v-if="createSourceVideo" class="create-task-preview" aria-label="共享任务预览">
+                    <div class="create-task-heading"><strong>任务内容预览</strong><span>{{ createSourceVideo.tasks.length }} 项</span><button type="button" class="matrix-back" @click="configureCreateSource">编辑来源任务</button></div>
+                    <p v-if="!createSourceVideo.tasks.length" class="create-task-empty">该视频尚未配置任务。</p>
+                    <article v-for="(task, index) in createSourceVideo.tasks" :key="task.id ?? index" class="create-task-item">
+                      <div><strong>{{ index + 1 }}. {{ task.title }}</strong><span class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span></div>
+                      <template v-if="task.kind === 'qwen-office'"><small>执行指引</small><pre>{{ task.instruction || '未填写' }}</pre></template>
+                      <template v-else><small>资料描述</small><pre>{{ task.description || '未填写' }}</pre><div v-for="(link, linkIndex) in task.links" :key="linkIndex" class="create-task-link"><span>{{ link.label || '下载地址' }}：{{ link.url }}</span><span>提取码：{{ link.code || '无' }}</span></div><p v-if="!task.links.length">未配置下载地址</p></template>
+                    </article>
+                  </section>
                   <div v-if="matrixSelected.length >= 2 && !selectedHasTasks" class="create-source-note">已选视频都没有配置任务。<button type="button" class="matrix-back" @click="configureCreateSource">先配置来源视频的任务</button>，也可以先创建空视频组。</div>
                   <p v-else-if="matrixSource && !matrixSelected.find(v => v.id === matrixSource)?.tasks.length" class="create-source-note">当前来源没有任务，整组创建后将暂时为空。</p>
                 </div>
@@ -949,6 +959,7 @@ onBeforeUnmount(() => {
 .create-video-info { display: grid; flex: 1; min-width: 0; gap: 3px; }.create-video-info strong { overflow: hidden; color: #174c60; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }.create-video-info > span { display: -webkit-box; overflow: hidden; color: #171717; font-size: 12px; font-weight: 650; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }.create-video-info small { color: #6c8088; font-size: 10px; }.create-video-info .create-conflict { color: #aa2730; }
 .create-remove, .create-add-button { flex: none; padding: 6px 8px; border: 1px solid #171717; border-radius: 4px; background: #fff; color: #171717; font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }.create-remove { width: 29px; height: 29px; padding: 0; font-size: 18px; }.create-add-button:hover { background: #e1f6ff; }.create-add-button:disabled { border-color: #ccd5d8; color: #8b9ba1; background: #f2f5f6; cursor: not-allowed; }
 .create-config { display: grid; gap: 10px; margin-top: 16px; padding-top: 13px; border-top: 1px solid #cbdce2; }.create-config label { display: grid; gap: 6px; color: #344b55; font-size: 12px; font-weight: 700; }.create-config p { color: #607781; font-size: 11px; line-height: 1.6; }.create-config .create-source-note { color: #735b00; }
+.create-task-preview { display: grid; gap: 8px; min-width: 0; padding: 11px; border: 1px solid #b9cdd5; border-radius: 5px; background: #fff; }.create-task-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: #171717; font-size: 12px; }.create-task-heading > span { color: #657b84; font-size: 11px; }.create-task-heading button { margin-left: auto; }.create-task-item { display: grid; gap: 6px; min-width: 0; padding: 10px; border: 1px solid #dce7ea; border-radius: 4px; background: #f8fbfc; }.create-task-item > div:first-child { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }.create-task-item strong { color: #171717; font-size: 12px; }.create-task-item small, .create-task-empty { color: #657b84; font-size: 11px; }.create-task-item pre { max-height: 180px; overflow: auto; margin: 0; padding: 8px; border-radius: 4px; background: #eef5f7; color: #344b55; font: inherit; font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }.create-task-link { display: grid; gap: 3px; color: #344b55; font-size: 11px; overflow-wrap: anywhere; }
 .create-filters { display: grid; grid-template-columns: minmax(125px, .7fr) minmax(0, 1.3fr); gap: 8px; }.create-filters input, .create-filters select, .create-config input, .create-config select { width: 100%; }.create-sort-note { margin: 8px 0; }.create-candidates { max-height: min(46vh, 420px); overflow-y: auto; padding: 2px 3px 3px 0; }.create-empty { padding: 14px 10px; border: 1px dashed #b9cdd4; border-radius: 4px; color: #687d85; background: #fff; font-size: 12px; line-height: 1.6; }
 .create-footer { align-items: center; flex-wrap: wrap; }.create-footer > span { margin-right: auto; color: #526c77; font-size: 11px; }.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 @media (max-width: 700px) { .create-layout { grid-template-columns: minmax(0, 1fr); }.create-candidates { max-height: 250px; }.create-footer > span { width: 100%; }.create-filters { grid-template-columns: minmax(0, 1fr); } }
