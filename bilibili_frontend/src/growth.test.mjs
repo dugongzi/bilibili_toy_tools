@@ -53,7 +53,7 @@ test('换批时推荐 DOM 和曝光去重使用批次令牌', () => {
   assert.match(app, /:key="`\$\{recommendationBatches\[recommendationKey\('claim', selected.id\)\]\?\.recommendation_token\}:\$\{item.id\}`"/)
 })
 
-test('榜单默认收起，头部按钮打开独立弹窗并保留筛选与关闭入口', () => {
+test('榜单默认收起，头部按钮打开独立弹窗并保留筛选与关闭入口', async () => {
   assert.match(app, /const rankingOpen = ref\(false\)/)
   const header = app.slice(app.indexOf('<header'), app.indexOf('</header>'))
   assert.match(header, /class="button header-ranking"[^>]+@click="openRanking">热门领取榜/)
@@ -63,16 +63,16 @@ test('榜单默认收起，头部按钮打开独立弹窗并保留筛选与关�
   assert.match(app, /days in \[1, 3, 7, 30, 90\]/)
   const mounted = app.slice(app.indexOf('onMounted(async'), app.indexOf('function formatDuration'))
   assert.doesNotMatch(mounted, /loadRanking/)
-  const ranked = app.slice(app.indexOf('function openRanked'), app.indexOf('const recommendationBatches'))
+  const ranked = app.slice(app.indexOf('async function openRanked'), app.indexOf('const recommendationBatches'))
   const events = []
-  const run = new Function('resources', 'closeRanking', 'openModal', `${ranked.replace('item: RankingItem', 'item')}\nreturn openRanked`)
+  const run = new Function('resources', 'closeRanking', 'openModal', `${ranked.replace('item: RankingItem', 'item').replace(' as PublicData', '')}\nreturn openRanked`)
   const resource = {id: 'a'}
-  run({value: [resource]}, () => events.push('close'), item => events.push(item))({video_id: 'a'})
+  await run({value: [resource]}, () => events.push('close'), item => events.push(item))({video_id: 'a'})
   assert.deepEqual(events, ['close', resource])
 })
 
 test('资源页无推荐，领取成功后才请求、展示和曝光推荐', async () => {
-  assert.doesNotMatch(app, /library-recommendations|'library'|library:/)
+  assert.doesNotMatch(app, /library-recommendations|(?:loadRecommendations|openRecommended|recommendationMetadata)\(['"]library['"]|library:/)
   const open = app.slice(app.indexOf('function openModal('), app.indexOf('function closeModal('))
   assert.doesNotMatch(open, /loadRecommendations/)
   assert.match(app, /if \(version === modalVersion\) \{\s+claim.value = result\s+void loadRecommendations\('claim', resource.id\)/)

@@ -27,6 +27,7 @@ jobs:
         working-directory: backend
         env:
           DB_HOST: 127.0.0.1
+          ANALYTICS_SECRET: ci-only-analytics-fixture-not-for-production
   frontend:
     runs-on: ubuntu-latest
     strategy:
