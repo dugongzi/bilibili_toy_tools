@@ -1,10 +1,45 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { createResourceLink, formatDuration, videoStatistics, displayStat, statLabels, syncProgressText, type SyncProgress } from '../utils/api'
+import { request, createResourceLink, formatDuration, videoStatistics, displayStat, statLabels, syncProgressText, type SyncProgress } from '../utils/api'
 import { useRoute, useRouter } from 'vue-router'
 import { videoCategories, creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, previewWorkVideo, importWorkVideo, syncWorkLatestVideos, updateWorkVideo, replaceWorkTasks, deleteWorkVideo } from '../utils/demo'
 import type { DemoVideo, ParsedDemoVideo, VideoTask } from '../utils/demo'
 import BatchVideoImport from '../components/BatchVideoImport.vue'
+
+interface MatrixGroup { id: string; name: string; version: number }
+const matrixGroups = ref<MatrixGroup[]>([])
+const checkedVideos = ref<string[]>([])
+const matrixName = ref('')
+const matrixSource = ref('')
+const matrixTarget = ref('')
+const matrixFilter = ref('')
+async function loadMatrix() {
+  matrixGroups.value = await request<MatrixGroup[]>('/work/matrix-groups')
+}
+onMounted(() => { void loadMatrix().catch(cause => { notice.value = errorMessage(cause) }) })
+async function matrixAction(kind: 'create' | 'join' | 'leave' | 'delete') {
+  const selected = videos.value.filter(v => checkedVideos.value.includes(v.id))
+  const video_versions = Object.fromEntries(selected.map(v => [v.id, v.version]))
+  const group = matrixGroups.value.find(g => g.id === matrixTarget.value)
+  if (kind !== 'delete' && !selected.length) { notice.value = '请先勾选视频。'; return }
+  if (kind === 'create' && (!matrixName.value.trim() || !selected.some(v => v.id === matrixSource.value))) {
+    notice.value = '请填写组名并选择一个已勾选的视频作为任务来源。'; return
+  }
+  if ((kind === 'join' || kind === 'delete') && !group) { notice.value = '请选择视频组。'; return }
+  if (!window.confirm(kind === 'leave' || kind === 'delete'
+    ? '确认退出或解散？视频将恢复加入前的独立任务，旧领取凭证可能失效。'
+    : '确认共享任务？原独立任务会保留，加入后使用组任务，原 Skill 链接可能失效。')) return
+  await operate(async () => {
+    if (kind === 'create') await request('/work/matrix-groups', 'POST', {
+      name: matrixName.value.trim(), source_video_id: matrixSource.value, video_versions })
+    if (kind === 'join') await request(`/work/matrix-groups/${group!.id}/members`, 'POST', { version: group!.version, video_versions })
+    if (kind === 'leave') await request('/work/matrix-groups/leave', 'POST', { version: 1, video_versions })
+    if (kind === 'delete') await request(`/work/matrix-groups/${group!.id}?version=${group!.version}`, 'DELETE')
+    checkedVideos.value = []
+    await Promise.all([loadWorkData(), loadMatrix()])
+    notice.value = '视频组已更新。'
+  })
+}
 
 const batchBusy = ref(false)
 
@@ -103,7 +138,7 @@ async function syncLatestVideos() {
       showSync.value = false
       const count = await syncWorkLatestVideos(creator, limit, event => syncEvents.value.push(event), controller.signal)
       if (controller.signal.aborted) throw new Error('同步已中止')
-      notice.value = `${creator.name} 已同步 ${count} 条视频。`
+      notice.value = `${creator.name} 已同步 ${count} 条视频，跳过 ${syncEvents.value.filter(e => e.stage === 'detail_failed').length} 条。`
     } finally { syncController = undefined }
     await loadWorkData()
     clearSearch()
@@ -128,6 +163,7 @@ function openEditor(video: DemoVideo, mode: 'tasks' | 'info') {
   editingVideo.value = video
   editorMode.value = mode
   draftTasks.value = copyTasks(video.tasks)
+  if (mode === 'tasks' && video.matrixGroupId) notice.value = '正在编辑共享任务，保存会同步修改组内全部视频。'
   draftInfo.value = { title: video.title, category: video.category, categoryIds: [...video.categoryIds] }
   editorError.value = ''
 }
@@ -202,7 +238,8 @@ async function saveEditor() {
       await replaceWorkTasks(editingVideo.value!, tasks)
       editingVideo.value = null
       await loadWorkData()
-      notice.value = '任务配置已保存。'
+      await loadMatrix()
+      notice.value = '任务配置已保存，共享组内视频已同步。'
     }, editorError)
   }
 }
@@ -246,7 +283,7 @@ watch(selectedUid, (uid) => {
 const filteredVideos = computed(() => {
   const keyword = search.value.trim().toLocaleLowerCase()
   return videos.value.filter((video) => {
-    const matchesCreator = !selectedUid.value || video.uid === selectedUid.value
+    const matchesCreator = (!selectedUid.value || video.uid === selectedUid.value) && (!matrixFilter.value || video.matrixGroupId === matrixFilter.value)
     const matchesSearch = !keyword || video.title.toLocaleLowerCase().includes(keyword) || video.bvid.toLocaleLowerCase().includes(keyword)
     return matchesCreator && matchesSearch && (!categoryFilter.value || video.categoryIds.includes(categoryFilter.value))
   }).sort((a, b) => {
@@ -349,10 +386,23 @@ onBeforeUnmount(() => {
       </div>
       <label class="select-control"><span>视频分类</span><select v-model="categoryFilter"><option value="">全部分类</option><option v-if="categoryFilter && !videoCategories.some(item => item.id === categoryFilter)" :value="categoryFilter">原筛选分类已删除</option><option v-for="category in videoCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
       <label class="select-control"><span>排序</span><select v-model="sortBy"><option value="published">发布时间从新到旧</option><option value="views">播放量从高到低</option><option value="title">标题</option></select></label>
+      <section class="matrix-tools" aria-label="矩阵视频组">
+        <h2>矩阵视频组</h2>
+        <p>勾选同一期视频并选定任务来源。在任一成员视频配置任务，整组同步。退出后恢复原任务。</p>
+        <label>筛选视频组<select v-model="matrixFilter"><option value="">全部视频</option><option v-for="g in matrixGroups" :key="g.id" :value="g.id">{{ g.name }}</option></select></label>
+        <label>新组名称<input v-model="matrixName" maxlength="200" placeholder="例如 第12期 AI办公"></label>
+        <label>任务来源<select v-model="matrixSource"><option value="">选择已勾选视频</option><option v-for="v in videos.filter(v => checkedVideos.includes(v.id))" :key="v.id" :value="v.id">{{ v.title }}</option></select></label>
+        <button type="button" @click="matrixAction('create')">建立视频组</button>
+        <label>已有视频组<select v-model="matrixTarget"><option value="">请选择</option><option v-for="g in matrixGroups" :key="g.id" :value="g.id">{{ g.name }}</option></select></label>
+        <button type="button" @click="matrixAction('join')">所选视频加入组</button>
+        <button type="button" @click="matrixAction('leave')">所选视频退出组</button>
+        <button type="button" @click="matrixAction('delete')">解散所选组</button>
+        <p>已勾选 {{ checkedVideos.length }} 个视频。<button type="button" @click="checkedVideos = filteredVideos.map(v => v.id)">选择当前筛选</button> <button type="button" @click="checkedVideos = []">清空选择</button></p>
+      </section>
       <div class="results-heading"><h2>视频列表</h2><span>当前筛选 <strong>{{ filteredVideos.length }}</strong> 个视频</span></div>
       <div v-if="filteredVideos.length" class="table-wrap">
-        <table><thead><tr><th>视频</th><th>UP 主</th><th>B站分区</th><th>自定义分类</th><th>核心统计</th><th>领取</th><th>发布</th><th>内容状态</th><th>任务类型</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="video in filteredVideos" :key="video.id"><td class="video-cell"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span></td><td><span v-for="id in video.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td title="服务端尚未提供领取指标">—</td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
+        <table><thead><tr><th>选择 / 视频组</th><th>视频</th><th>UP 主</th><th>B站分区</th><th>自定义分类</th><th>核心统计</th><th>领取</th><th>发布</th><th>内容状态</th><th>任务类型</th><th>操作</th></tr></thead>
+          <tbody><tr v-for="video in filteredVideos" :key="video.id"><td><input v-model="checkedVideos" type="checkbox" :value="video.id" :aria-label="'选择 ' + video.title"><span>{{ matrixGroups.find(g => g.id === video.matrixGroupId)?.name ?? '独立任务' }}</span></td><td class="video-cell"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span></td><td><span v-for="id in video.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td title="服务端尚未提供领取指标">—</td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
         </table>
       </div>
       <div v-else-if="!loading && !loadError" class="empty-state"><span class="empty-icon" aria-hidden="true">▷</span><h2>没有找到匹配的视频</h2><p>{{ search ? '试试其他标题关键词或 BV 号。' : '当前 UP 主还没有可展示的视频。' }}</p><button v-if="search" class="clear-button" type="button" @click="clearSearch">清除搜索条件</button></div>
@@ -496,6 +546,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.matrix-tools { padding: 18px; margin: 16px 0; border: 1px solid #e3e5e7; border-radius: 12px; display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.matrix-tools h2, .matrix-tools p { width: 100%; }
+.matrix-tools label { display: grid; gap: 6px; max-width: 100%; }
+.matrix-tools input, .matrix-tools select { max-width: 100%; padding: 8px; }
+.matrix-tools button { padding: 8px 12px; cursor: pointer; }
+
 .videos-page { max-width: 1560px; margin: 0 auto; }
 .sync-progress { overflow-wrap: anywhere; }
 .sync-progress ol { margin: 10px 0; padding-left: 20px; line-height: 1.8; }

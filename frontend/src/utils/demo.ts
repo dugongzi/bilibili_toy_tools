@@ -13,6 +13,7 @@ export interface WorkCreator extends CreatorProfile {
   id: string; version: number; uid: string; name: string; initials: string; followers: number; updatedAt: string; color: string; categoryIds: string[]
 }
 export interface DemoVideo extends VideoProfile {
+  matrixGroupId?: string | null
   id: string; version: number; creatorId: string; bvid: string; uid: string; title: string; category: string;
   views: number; publishedAt: string; tasks: VideoTask[]; categoryIds: string[]
 }
@@ -65,7 +66,7 @@ export async function loadWorkData() {
     const uids = new Map(nextCreators.map(creator => [creator.id, creator.uid]))
     const nextVideos = videoRows.map((row, index) => ({ ...videoProfile(row), id: row.id, version: row.version, creatorId: row.creatorId!, bvid: row.bvid!,
       uid: uids.get(row.creatorId!) ?? '', title: row.title!, category: row.category!, views: row.views!, publishedAt: row.publishedAt!,
-      tasks: taskRows[index]!.map(taskFromRecord), categoryIds: row.categoryIds ?? [] }))
+      matrixGroupId: row.matrix_group_id, tasks: taskRows[index]!.map(taskFromRecord), categoryIds: row.categoryIds ?? [] }))
     creatorCategories.value = creatorCategoryRows.map(row => ({ id: row.id, name: row.name!, version: row.version }))
     videoCategories.value = videoCategoryRows.map(row => ({ id: row.id, name: row.name!, version: row.version }))
     creators.value = nextCreators
@@ -87,6 +88,12 @@ export async function refreshWorkData() {
 }
 export async function importWorkCreator(uid: string) {
   await saveRecord('/work/creators/import', { uid }, false)
+}
+export async function createWorkCreatorManually(uid: string, name: string, avatar_url: string) {
+  await saveRecord('/work/creators', { uid, name, avatar_url }, false)
+}
+export async function refreshWorkCreator(creator: WorkCreator) {
+  await request(`/work/creators/${creator.id}/refresh`, 'POST', { version: creator.version })
 }
 export async function renameWorkCreator(creator: WorkCreator, name: string, categoryIds: string[] = creator.categoryIds, toyUrl = creator.toyUrl) {
   await saveRecord(`/work/creators/${creator.id}`, { version: creator.version, name, followers: creator.followers, category_ids: categoryIds, toy_url: toyUrl.trim() || null }, true)

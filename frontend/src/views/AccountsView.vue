@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { syncProgressText, type SyncProgress } from '../utils/api'
 import { RouterLink } from 'vue-router'
-import { creatorCategories, creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, importWorkCreator, renameWorkCreator, deleteWorkCreator, syncWorkLatestVideos } from '../utils/demo'
+import { creatorCategories, creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, importWorkCreator, createWorkCreatorManually, refreshWorkCreator, renameWorkCreator, deleteWorkCreator, syncWorkLatestVideos } from '../utils/demo'
 import { parseCreatorUid } from '../utils/benchmark'
 
 const busy = ref(false)
@@ -25,7 +25,7 @@ async function operate(action: () => Promise<void>) {
 }
 
 const showImport = ref(false)
-const form = reactive({ link: '' })
+const form = reactive({ link: '', manual: false, name: '', avatar: '' })
 const error = ref('')
 const notice = ref('')
 const editingUid = ref<string | null>(null)
@@ -40,6 +40,9 @@ const videoCounts = computed(() => new Map(creators.value.map((creator) => [crea
 
 function openImport() {
   form.link = ''
+  form.manual = false
+  form.name = ''
+  form.avatar = ''
   error.value = ''
   showImport.value = true
 }
@@ -51,7 +54,10 @@ async function importCreator() {
     return
   }
   await operate(async () => {
-    await importWorkCreator(uid)
+    if (form.manual) {
+      if (!form.name.trim()) throw new Error('请填写 UP 主昵称。')
+      await createWorkCreatorManually(uid, form.name.trim(), form.avatar.trim())
+    } else await importWorkCreator(uid)
     notice.value = `UID ${uid} 已导入，重复导入会返回已有账号。`
   })
 }
@@ -123,7 +129,7 @@ async function syncCreator() {
       syncUid.value = null
       const count = await syncWorkLatestVideos(creator, limit, event => syncEvents.value.push(event), controller.signal)
       if (controller.signal.aborted) throw new Error('同步已中止')
-      notice.value = `${name} 已同步 ${count} 条视频。`
+      notice.value = `${name} 已同步 ${count} 条视频，跳过 ${syncEvents.value.filter(e => e.stage === 'detail_failed').length} 条。`
     } finally { syncController = undefined }
   })
 }
@@ -165,6 +171,7 @@ async function syncCreator() {
         <div class="card-actions">
           <RouterLink class="text-button" :to="`/videos?up=${creator.uid}`">查看视频 <span>↗</span></RouterLink>
           <button class="text-button sync-button" type="button" @click="openSync(creator.uid)">视频同步配置</button>
+          <button class="text-button sync-button" type="button" @click="operate(async () => { await refreshWorkCreator(creator); notice = '账号完整资料已刷新。' })">刷新资料</button>
           <button class="text-button sync-button" type="button" @click="openEdit(creator.uid, creator.name)">编辑</button>
           <button class="text-button" type="button" @click="deletingUid = creator.uid">删除</button>
         </div>
@@ -178,7 +185,7 @@ async function syncCreator() {
         <form @submit.prevent="syncCreator">
           <label for="sync-limit">本次同步数量</label>
           <input id="sync-limit" v-model.number="syncLimit" type="number" min="1" max="1000" step="1" required :disabled="busy">
-          <p class="demo-hint">默认 5 条，可输入 1–1000 的整数。仅同步最新视频，不更新账号资料。实际数量以可获取的视频为准，无视频时同步 0 条。</p>
+          <p class="demo-hint">默认 5 条，可输入 1–1000 的整数。详情失败会跳过并记录，成功的视频继续保存。完整账号资料请使用“刷新资料”。</p>
           <p v-if="error" class="form-error" role="alert">{{ error }}</p>
           <footer class="dialog-actions"><button class="secondary-button" type="button" @click="syncUid = null">取消</button><button class="primary-button" type="submit" :disabled="busy">开始同步</button></footer>
         </form>
@@ -190,8 +197,15 @@ async function syncCreator() {
         <form @submit.prevent="importCreator">
           <label for="creator-link">UP 主链接</label>
           <input id="creator-link" v-model="form.link" type="text" autocomplete="off" placeholder="https://space.bilibili.com/数字UID">
+          <label><input v-model="form.manual" type="checkbox">手动创建（自动获取失败时使用）</label>
+          <template v-if="form.manual">
+            <label for="manual-name">UP 主昵称</label>
+            <input id="manual-name" v-model="form.name" required maxlength="200">
+            <label for="manual-avatar">头像地址（可选）</label>
+            <input id="manual-avatar" v-model="form.avatar" type="url" maxlength="2048">
+          </template>
           <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-          <p class="demo-hint">仅支持 UP 主主页链接，暂不支持分享短链。确认后由服务端读取账号资料。</p>
+          <p class="demo-hint">支持 UID 或 UP 主主页链接。自动获取失败可勾选手动创建，后续可单独刷新完整资料。</p>
           <footer class="dialog-actions"><button class="secondary-button" type="button" @click="showImport = false">取消</button><button class="primary-button" type="submit">确认导入</button></footer>
         </form>
       </section>

@@ -37,11 +37,12 @@ export function createResourceLink(videoId: string) {
 }
 
 export interface SyncProgress {
-  stage: 'start' | 'list_start' | 'list_done' | 'detail_start' | 'detail_done' | 'write' | 'complete' | 'error'
+  stage: 'start' | 'list_start' | 'list_done' | 'detail_start' | 'detail_done' | 'detail_failed' | 'write' | 'complete' | 'error'
   done: number
   total: number | null
   limit?: number
   synced_count?: number
+  failed_count?: number
   bvid?: string
   index?: number
   title?: string
@@ -53,6 +54,7 @@ export function syncProgressText(progress: SyncProgress) {
   const stages = { start: '同步开始', list_start: '正在获取最新视频列表', list_done: '视频列表获取成功',
     detail_start: `正在读取第 ${progress.index} 条详情 · ${progress.bvid}`,
     detail_done: `第 ${progress.index} 条详情读取成功 · ${progress.bvid} · ${progress.title}`,
+    detail_failed: `第 ${progress.index} 条已跳过 · ${progress.bvid} · ${progress.message ?? '详情读取失败'}`,
     write: '正在写入数据库', complete: '同步完成', error: `同步失败 · ${progress.message ?? '请求失败'}` }
   return `${stages[progress.stage]}（${count}${progress.limit === undefined ? '' : `，本次最多 ${progress.limit} 条`}）`
 }
@@ -181,7 +183,7 @@ export const statLabels: Record<string, string> = { aid: 'AV 号', view: '播放
 export interface RecordModel extends Partial<CreatorProfile>, Partial<VideoProfile> {
   id: string; version: number; name?: string; uid?: string; followers?: number; associated_count?: number;
   creatorId?: string; bvid?: string; title?: string; category?: string; views?: number; likes?: number;
-  toy_url?: string | null; publishedAt?: string; categoryIds?: string[]; createdBy?: string; createdByName?: string;
+  matrix_group_id?: string | null; toy_url?: string | null; publishedAt?: string; categoryIds?: string[]; createdBy?: string; createdByName?: string;
   updatedByName?: string; createdAt?: string; updatedAt?: string; kind?: string; intro?: string;
   instruction?: string; skillName?: string; skillDescription?: string; description?: string;
   position?: number; links?: { label: string; url: string; code: string; position: number }[];
