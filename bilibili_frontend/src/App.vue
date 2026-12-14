@@ -560,7 +560,7 @@ function taskDetails(task: Task) {
   return unlocked.value[task.id] || (Object.prototype.hasOwnProperty.call(task, 'instruction') ? task : undefined)
 }
 
-async function copyTaskGuide(task: Task) {
+async function copyTaskGuide(task: Task, automatic = false) {
   const text = taskDetails(task)?.instruction
   if (!text) return
   const expires = taskDetails(task)?.skill_expires_at
@@ -596,7 +596,9 @@ async function copyTaskGuide(task: Task) {
     }
   }
   if (copied && version === modalVersion && selected.value) track('prompt_copy', selected.value.id)
-  if (version === modalVersion) claimStatus.value = copied ? '已复制完整提示词，请粘贴到千问办公电脑端新任务中。' : '复制失败，请检查浏览器剪贴板权限后重试。'
+  if (version === modalVersion) claimStatus.value = copied
+      ? '已复制完整提示词，请粘贴到千问办公电脑端新任务中。'
+      : automatic ? '已获取提示词，自动复制未完成，请点击「点击复制」。' : '复制失败，请检查浏览器剪贴板权限后点击「点击复制」重试。'
 }
 
 async function downloadAndUnlock(task: Task) {
@@ -618,9 +620,12 @@ async function downloadAndUnlock(task: Task) {
   claimStatus.value = ''
   try {
     const result = localPreview
-      ? await previewRequest<Task>(`/api/local-preview/tasks/${encodeURIComponent(task.id)}/download-click?os=${os}`)
-      : await previewRequest<Task>(`/api/public/videos/${encodeURIComponent(selected.value!.id)}/tasks/${encodeURIComponent(task.id)}/download-click?os=${os}`, {claim_token: claim.value.claim_token})
-    if (version === modalVersion) unlocked.value = {...unlocked.value, [task.id]: result}
+        ? await previewRequest<Task>(`/api/local-preview/tasks/${encodeURIComponent(task.id)}/download-click?os=${os}`)
+        : await previewRequest<Task>(`/api/public/videos/${encodeURIComponent(selected.value!.id)}/tasks/${encodeURIComponent(task.id)}/download-click?os=${os}`, {claim_token: claim.value.claim_token})
+    if (version === modalVersion) {
+      unlocked.value = {...unlocked.value, [task.id]: result}
+      await copyTaskGuide(task, true)
+    }
   } catch (error) {
     if (version === modalVersion) claimStatus.value = error instanceof Error ? error.message : '提示词获取失败，请重试。'
   } finally {
@@ -1057,12 +1062,14 @@ onBeforeUnmount(() => {
                   <p v-if="!claimDownloadUrl">所选系统的安装包下载地址尚未配置或无效，暂不能获取提示词。</p>
                   <button class="button" :disabled="!claimDownloadUrl || downloading !== null"
                           @click="downloadAndUnlock(task)">{{
-                      downloading === task.id ? '正在获取提示词…' : (promo?.modal_btn || '打开安装包链接并获取提示词')
+                      downloading === task.id ? '正在获取并复制提示词…' : '下载并自动复制提示词'
                     }}
                   </button>
                 </div>
                 <div v-else class="prompt-panel">
-                  <button v-if="taskDetails(task)?.instruction" class="button primary" @click="copyTaskGuide(task)">复制提示词</button>
+                  <button v-if="taskDetails(task)?.instruction" class="button primary"
+                          :disabled="downloading === task.id" @click="copyTaskGuide(task)">点击复制
+                  </button>
                   <div v-if="taskDetails(task)?.skill_url" class="prompt-warning" role="note">
                     请将完整引导粘贴到千问办公电脑端新任务中。链接过期或任务更新后请重新领取。
                   </div>
