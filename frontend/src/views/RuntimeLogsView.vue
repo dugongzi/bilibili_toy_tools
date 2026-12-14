@@ -289,12 +289,12 @@ button:focus-visible, select:focus-visible, .log-scroll:focus-visible { outline:
 .log-logger { color: #56b6c2; }
 .log-message { color: #ccc; }
 .log-request { color: #777; }
-.level-debug .log-level { color: #b48ead; }
+.level-debug .log-level { color: #8eabb4; }
 .level-info .log-level { color: #5fd787; }
 .level-warning .log-level, .level-warning .log-message { color: #e5c07b; }
 .level-error .log-level, .level-error .log-message { color: #ff6b6b; }
-.level-critical .log-level { color: #fff; background: #a3243b; }
-.level-critical .log-message { color: #ff79c6; }
+.level-critical .log-level { color: #fff; background: #2485a3; }
+.level-critical .log-message { color: #79dfff; }
 .state { min-height: 240px; box-sizing: border-box; padding: 36px 12px; color: #999; }
 .error { color: #ff6b6b; }
 .error button { margin-top: 12px; }

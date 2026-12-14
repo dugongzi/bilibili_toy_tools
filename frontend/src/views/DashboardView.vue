@@ -18,14 +18,14 @@ async function loadAnalytics() {
 }
 const growthTrend = computed(() => analytics.value ? analyticsTrend(analytics.value, 7) : [])
 const growthOption = computed<EChartsOption>(() => ({
-  color: ['#e96792', '#28a6b8'],
+  color: ['#007ca9', '#28a6b8'],
   tooltip: { trigger: 'axis', confine: true, borderColor: '#e7eaf0', textStyle: { color: '#39465a', fontSize: 12 }, extraCssText: 'border-radius:10px;box-shadow:0 8px 30px #18243b12;' },
   legend: { data: ['访问次数', '领取次数'], bottom: 0, icon: 'roundRect', itemWidth: 14, itemHeight: 4, textStyle: { color: '#7b8597', fontSize: 11 } },
   grid: { left: 10, right: 14, top: 24, bottom: 40, containLabel: true },
   xAxis: { type: 'category', data: growthTrend.value.map(row => row.date.slice(5)), boundaryGap: false, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: '#8992a3', fontSize: 11 } },
   yAxis: { type: 'value', minInterval: 1, axisLabel: { color: '#8992a3', fontSize: 11 }, splitLine: { lineStyle: { color: '#edf0f4', type: 'dashed' } } },
   series: [
-    { name: '访问次数', type: 'line', smooth: .25, showSymbol: false, lineStyle: { width: 2.5 }, data: growthTrend.value.map(row => row.views), areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: '#e9679226' }, { offset: 1, color: '#e9679200' }] } } },
+    { name: '访问次数', type: 'line', smooth: .25, showSymbol: false, lineStyle: { width: 2.5 }, data: growthTrend.value.map(row => row.views), areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: '#007ca926' }, { offset: 1, color: '#007ca900' }] } } },
     { name: '领取次数', type: 'line', smooth: .25, showSymbol: false, lineStyle: { width: 2.5 }, data: growthTrend.value.map(row => row.claims) },
   ],
 }))
@@ -173,7 +173,7 @@ const shortcuts = [
 
 <style scoped>
 .dashboard {
-  --pink: #f18bad;
+  --accent-color: #8bd9f1;
   --blue: #73bfe7;
   --line: #eceef3;
   --gap: 20px;
@@ -211,7 +211,7 @@ h2 {
 }
 
 a {
-  color: #c6537b;
+  color: #53aac6;
   text-decoration: none;
 }
 
@@ -222,8 +222,8 @@ a:hover {
 .badge {
   padding: 6px 12px;
   border-radius: 20px;
-  background: #fff0f5;
-  color: #b54a70;
+  background: #f0fbff;
+  color: #4a9bb5;
   font-size: 12px;
 }
 
@@ -270,7 +270,7 @@ a:hover {
   height: 8px;
   margin-right: 7px;
   border-radius: 50%;
-  background: var(--pink);
+  background: var(--accent-color);
 }
 
 .metrics article:nth-child(even) .metric-label::before,
@@ -298,7 +298,7 @@ time {
 
 .growth-card { min-width: 0; padding: 24px; border-color: #e7eaf0; }
 .growth-eyebrow { display: block; color: #8992a3; font-size: 10px; margin-bottom: 5px; }
-.analytics-link { border: 1px solid #f2d8e2; border-radius: 6px; padding: 7px 10px; font-size: 11px; background: #fff8fa; }
+.analytics-link { border: 1px solid #d8ecf2; border-radius: 6px; padding: 7px 10px; font-size: 11px; background: #f8fdff; }
 .growth-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 22px 0 8px; padding-block: 18px; border-block: 1px solid #edf0f4; }
 .growth-metrics > div { display: grid; gap: 7px; padding-inline: 18px; min-width: 0; }
 .growth-metrics > div:first-child { padding-left: 0; }
@@ -354,7 +354,7 @@ time {
 .bar {
   width: 26%;
   max-width: 24px;
-  background: var(--pink);
+  background: var(--accent-color);
   border-radius: 5px 5px 0 0;
 }
 
@@ -369,7 +369,7 @@ time {
   padding: 12px 16px;
   border-radius: 8px;
   color: #50586a;
-  background: #fff5f8;
+  background: #f5fdff;
 }
 
 .shortcut:nth-of-type(even) {
@@ -450,7 +450,7 @@ tbody tr + tr {
 
 .total {
   margin-left: auto;
-  color: #c6537b;
+  color: #53aac6;
   font-size: 16px;
 }
 

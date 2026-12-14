@@ -91,21 +91,21 @@ async function logout() {
 </template>
 
 <style scoped>
-.admin-shell { --accent: var(--pink); --muted: #9296a2; --border: #eceef2; --sidebar-width: 240px; min-height: 100vh; color: var(--ink); background: var(--paper); font-size: 14px; }
+.admin-shell { --accent: var(--accent-color); --muted: #9296a2; --border: #eceef2; --sidebar-width: 240px; min-height: 100vh; color: var(--ink); background: var(--paper); font-size: 14px; }
 .admin-shell.is-collapsed { --sidebar-width: 84px; }
 button, a { -webkit-tap-highlight-color: transparent; }
 button { cursor: pointer; }
 a { text-decoration: none; color: inherit; }
 .sidebar { position: fixed; inset: 0 auto 0 0; width: var(--sidebar-width); background: white; border-right: var(--outline); padding: 30px 18px 16px; display: flex; flex-direction: column; z-index: 40; transition: width .2s; }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 8px; white-space: nowrap; }
-.brand-mark { display: grid; place-items: center; position: relative; width: 37px; height: 37px; flex: none; border-radius: 11px; background: var(--pink); color: var(--ink); border: var(--outline); box-shadow: var(--lift); transform: rotate(-5deg); font-size: 25px; font-weight: 800; }
+.brand-mark { display: grid; place-items: center; position: relative; width: 37px; height: 37px; flex: none; border-radius: 11px; background: var(--accent-color); color: var(--ink); border: var(--outline); box-shadow: var(--lift); transform: rotate(-5deg); font-size: 25px; font-weight: 800; }
 .brand-mark span { position: absolute; right: 5px; bottom: 0; }
 .brand-text { font-size: 19px; font-weight: 750; letter-spacing: -.6px; }
 .brand-text b { color: var(--accent); }
 .brand-text small { display: block; font-size: 10px; font-weight: 400; letter-spacing: 2px; color: #a0a3ad; margin-top: 2px; }
 .workspace-switch { margin-top: 25px; }
-.workspace-switch select { width: 100%; min-height: 38px; border: var(--outline); border-radius: 8px; padding: 0 8px; color: var(--ink); background: #ffe4ed; font: inherit; font-weight: 700; cursor: pointer; }
-.workspace-switch select:focus-visible { outline: 2px solid #ec668d; outline-offset: 3px; }
+.workspace-switch select { width: 100%; min-height: 38px; border: var(--outline); border-radius: 8px; padding: 0 8px; color: var(--ink); background: #e4f9ff; font: inherit; font-weight: 700; cursor: pointer; }
+.workspace-switch select:focus-visible { outline: 2px solid #66ccec; outline-offset: 3px; }
 .is-collapsed .workspace-switch select { padding: 0 2px; font-size: 10px; }
 nav { overflow-y: auto; padding: 0 5px 4px 0; flex: 1; margin-top: 20px; }
 .nav-group { margin-bottom: 19px; }
@@ -126,13 +126,13 @@ nav { overflow-y: auto; padding: 0 5px 4px 0; flex: 1; margin-top: 20px; }
 .demo-label { font-size: 10px; border: 1px solid #eee2d4; color: #b08b5a; border-radius: 4px; padding: 3px 8px; }
 .account-area { position: relative; }
 .account-button { background: none; border: 0; display: flex; align-items: center; gap: 10px; color: #666c79; font-size: 12px; }
-.account-avatar { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; border: var(--outline); color: var(--ink); background: var(--pink); font-weight: 650; }
+.account-avatar { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; border: var(--outline); color: var(--ink); background: var(--accent-color); font-weight: 650; }
 .chevron { color: #9b9fa9; }
 .menu-dismiss { position: fixed; inset: 0; border: 0; background: transparent; z-index: 45; cursor: default; }
 .account-menu { position: absolute; z-index: 46; right: 0; top: 47px; width: 270px; padding: 18px; background: white; box-shadow: var(--lift); border: var(--outline); overflow-wrap: anywhere; border-radius: 12px; }
 .account-menu strong { font-size: 12px; }
 .account-menu p { margin: 8px 0 18px; color: #9498a3; font-size: 12px; overflow-wrap: anywhere; }
-.account-menu button { width: 100%; border: 0; border-top: 1px solid var(--border); padding: 14px 0 0; text-align: left; background: white; color: #e7688d; font-size: 12px; }
+.account-menu button { width: 100%; border: 0; border-top: 1px solid var(--border); padding: 14px 0 0; text-align: left; background: white; color: #68c9e7; font-size: 12px; }
 .account-menu button span { float: right; }
 .page-content { padding: 34px 36px; flex: 1; min-width: 0; }
 .page-footer { display: flex; justify-content: space-between; padding: 10px 36px 24px; color: #555; font-size: 10px; }

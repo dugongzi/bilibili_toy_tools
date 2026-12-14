@@ -121,11 +121,11 @@ async function remove() {
 header, footer, .toolbar, form { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 header { justify-content: space-between; margin-bottom: 24px; } h1 { margin: 0; color: #383d4b; font-size: 24px; } h2 { font-size: 16px; color: #383d4b; } p { font-size: 12px; line-height: 1.7; }
 .panel { padding: 24px; border: 1px solid #eceef3; border-radius: 11px; background: white; }
-.toolbar { margin-bottom: 22px; align-items: flex-end; } .primary { color: white; background: #e77d9d; }
+.toolbar { margin-bottom: 22px; align-items: flex-end; } .primary { color: white; background: #7dcee7; }
 button { padding: 9px 13px; border: 0; border-radius: 6px; color: #717989; background: #f4f5f8; font: inherit; font-size: 12px; cursor: pointer; } button:disabled { opacity: .5; cursor: not-allowed; }
 form { align-items: flex-end; } label { display: grid; gap: 7px; font-size: 12px; } input, select { min-height: 36px; padding: 0 10px; border: 1px solid #e9ebf0; border-radius: 6px; color: inherit; background: white; font: inherit; }
 .create-form { display: grid; align-items: stretch; } .create-form input, .create-form select { box-sizing: border-box; width: 100%; }
 table { margin-top: 24px; width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; } th, td { padding: 12px; border-bottom: 1px solid #f0f1f5; } th { background: #f8f9fb; font-weight: 400; } td button { margin-right: 8px; }
-.error, .notice { padding: 12px; border-radius: 7px; margin-bottom: 14px; } .error { color: #a94455; background: #fff5f5; } .notice { color: #56886c; background: #f5fbf7; }
+.error, .notice { padding: 12px; border-radius: 7px; margin-bottom: 14px; } .error { color: #4491a9; background: #fff5f5; } .notice { color: #56886c; background: #f5fbf7; }
 .modal-backdrop { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; padding: 16px; background: #26253270; } .dialog { width: min(100%, 420px); box-sizing: border-box; padding: 24px; border-radius: 12px; background: white; } footer { justify-content: flex-end; margin-top: 20px; }
 </style>

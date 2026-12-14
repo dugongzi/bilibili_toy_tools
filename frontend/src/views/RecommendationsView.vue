@@ -138,10 +138,10 @@ onMounted(() => { void refresh() })
 header, .actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; } .actions { justify-content: flex-start; }
 h1 { margin: 0; color: #383d4b; font-size: 24px; } h2 { font-size: 16px; margin-top: 0; } p { line-height: 1.7; color: #737b8b; }
 .panel { min-width: 0; padding: 24px; background: white; border: 1px solid #eceef3; border-radius: 11px; }
-button { border: 0; border-radius: 6px; padding: 9px 14px; cursor: pointer; color: #ac5875; background: #fff0f5; } button:disabled { opacity: .5; cursor: not-allowed; } .danger { color: #b83f54; background: #fff0f1; }
+button { border: 0; border-radius: 6px; padding: 9px 14px; cursor: pointer; color: #5898ac; background: #f0fbff; } button:disabled { opacity: .5; cursor: not-allowed; } .danger { color: #3f9bb8; background: #f0fbff; }
 .editor { display: grid; gap: 16px; border: 0; padding: 0; margin: 0; min-width: 0; } label { display: grid; gap: 7px; min-width: 0; } input, select { min-width: 0; max-width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #e8eaf0; border-radius: 6px; background: white; color: #4b5060; font: inherit; }
 .check { display: flex; align-items: center; gap: 8px; padding: 5px; } .authors { max-height: 240px; overflow: auto; } .rule, .authors { border: 1px solid #e8eaf0; border-radius: 8px; padding: 16px; min-width: 0; } .rule { display: grid; gap: 12px; }
-.selected-item { display: grid; grid-template-columns: minmax(0, 1fr) 140px auto; gap: 12px; align-items: end; } .error { color: #b83f54; } .warning { color: #a27638; } .table-wrap { overflow: auto; } table { width: 100%; border-collapse: collapse; text-align: left; } th, td { padding: 12px; border-bottom: 1px solid #f0f1f5; } th { background: #f8f9fb; }
+.selected-item { display: grid; grid-template-columns: minmax(0, 1fr) 140px auto; gap: 12px; align-items: end; } .error { color: #3f9bb8; } .warning { color: #a27638; } .table-wrap { overflow: auto; } table { width: 100%; border-collapse: collapse; text-align: left; } th, td { padding: 12px; border-bottom: 1px solid #f0f1f5; } th { background: #f8f9fb; }
 .overlay { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; background: #20242f80; padding: 20px; } .confirm { max-width: 480px; }
 @media (max-width: 600px) { .selected-item { grid-template-columns: minmax(0, 1fr); } .panel { padding: 16px; } }
 </style>

@@ -45,7 +45,7 @@ async function handleSubmit() {
   <!-- 登录页 -->
   <div class="auth-page">
     <aside class="brand-panel">
-      <div class="glow glow--pink"></div>
+      <div class="glow glow--accent"></div>
       <div class="glow glow--blue"></div>
       <div class="grid-lines" aria-hidden="true"></div>
 
@@ -176,8 +176,8 @@ async function handleSubmit() {
 
 <style scoped>
 .auth-page {
-  --pink: #fb7299;
-  --pink-deep: #f25d85;
+  --accent-color: #72dafb;
+  --accent-deep: #5dcef2;
   --blue: #00aeec;
   --ink: #18191c;
   --ink-soft: #61666d;
@@ -213,12 +213,12 @@ async function handleSubmit() {
   pointer-events: none;
 }
 
-.glow--pink {
+.glow--accent-color {
   width: 420px;
   height: 420px;
   top: -140px;
   right: -120px;
-  background: rgba(251, 114, 153, 0.35);
+  background: rgba(0, 174, 236, 0.35);
 }
 
 .glow--blue {
@@ -254,8 +254,8 @@ async function handleSubmit() {
   place-items: center;
   border-radius: 12px;
   color: #fff;
-  background: linear-gradient(140deg, var(--pink), #ff9db8);
-  box-shadow: 0 8px 24px -8px rgba(251, 114, 153, 0.8);
+  background: linear-gradient(140deg, var(--accent-color), #9de7ff);
+  box-shadow: 0 8px 24px -8px rgba(0, 174, 236, 0.8);
 }
 
 .brand-logo svg {
@@ -270,7 +270,7 @@ async function handleSubmit() {
 }
 
 .brand-name b {
-  color: var(--pink);
+  color: var(--accent-color);
   font-weight: 700;
 }
 
@@ -290,7 +290,7 @@ async function handleSubmit() {
 
 .brand-copy h1 em {
   font-style: normal;
-  background: linear-gradient(100deg, var(--pink) 10%, #ffb3c8 60%, var(--blue) 130%);
+  background: linear-gradient(100deg, var(--accent-color) 10%, #b3edff 60%, var(--blue) 130%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -324,8 +324,8 @@ async function handleSubmit() {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--pink);
-  box-shadow: 0 0 0 4px rgba(251, 114, 153, 0.18);
+  background: var(--accent-color);
+  box-shadow: 0 0 0 4px rgba(0, 174, 236, 0.18);
 }
 
 .brand-footer {
@@ -433,8 +433,8 @@ form {
 }
 
 .input-wrap:focus-within {
-  border-color: var(--pink);
-  box-shadow: 0 0 0 4px rgba(251, 114, 153, 0.13);
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 4px rgba(0, 174, 236, 0.13);
 }
 
 .input-icon {
@@ -446,7 +446,7 @@ form {
 }
 
 .input-wrap:focus-within .input-icon {
-  color: var(--pink);
+  color: var(--accent-color);
 }
 
 .input-wrap input {
@@ -546,8 +546,8 @@ form {
 }
 
 .checkbox input:checked + .box {
-  background: var(--pink);
-  border-color: var(--pink);
+  background: var(--accent-color);
+  border-color: var(--accent-color);
 }
 
 .checkbox input:checked + .box svg {
@@ -556,7 +556,7 @@ form {
 }
 
 .checkbox input:focus-visible + .box {
-  box-shadow: 0 0 0 3px rgba(251, 114, 153, 0.22);
+  box-shadow: 0 0 0 3px rgba(0, 174, 236, 0.22);
 }
 
 .forgot {
@@ -567,7 +567,7 @@ form {
 }
 
 .forgot:hover {
-  color: var(--pink);
+  color: var(--accent-color);
 }
 
 .error-tip {
@@ -576,7 +576,7 @@ form {
   gap: 6px;
   margin: 16px 0 0;
   font-size: 13px;
-  color: #e5484d;
+  color: #48bfe5;
 }
 
 .error-tip svg {
@@ -612,8 +612,8 @@ form {
   font-weight: 600;
   letter-spacing: 4px;
   color: #fff;
-  background: linear-gradient(100deg, var(--pink) 0%, var(--pink-deep) 100%);
-  box-shadow: 0 10px 22px -12px rgba(251, 114, 153, 0.95);
+  background: linear-gradient(100deg, var(--accent-color) 0%, var(--accent-deep) 100%);
+  box-shadow: 0 10px 22px -12px rgba(0, 174, 236, 0.95);
   cursor: pointer;
   transition:
     transform 0.15s,
@@ -623,7 +623,7 @@ form {
 
 .submit-btn:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 14px 26px -12px rgba(251, 114, 153, 1);
+  box-shadow: 0 14px 26px -12px rgba(0, 174, 236, 1);
 }
 
 .submit-btn:active:not(:disabled) {
@@ -667,8 +667,8 @@ form {
   border-radius: 4px;
   font-family: var(--mono);
   font-size: 11px;
-  color: var(--pink-deep);
-  background: rgba(251, 114, 153, 0.1);
+  color: var(--accent-deep);
+  background: rgba(0, 174, 236, 0.1);
 }
 
 /* ---------- 响应式 ---------- */
@@ -713,7 +713,10 @@ form {
 .brand-copy h1 { -webkit-text-stroke: 4px var(--ink); paint-order: stroke fill; text-shadow: 4px 4px var(--ink); }
 .brand-copy h1 em { display: inline-block; margin-top: 8px; transform: rotate(-3deg); -webkit-text-stroke: 0; text-shadow: none; box-shadow: var(--lift); }
 .login-card, .brand-logo, .submit-btn { border: var(--outline); border-radius: 8px; box-shadow: var(--lift); }
-.brand-logo { background: var(--pink); color: var(--ink); }
+.brand-logo { background: var(--accent-color); color: var(--ink); }
+.checkbox .box { border: var(--outline); border-radius: 4px; box-shadow: 2px 2px var(--ink); color: var(--ink); }
+.checkbox input:checked + .box { border-color: var(--ink); background: var(--yellow); }
+.checkbox input:focus-visible + .box { outline: 3px solid #007ca9; outline-offset: 4px; box-shadow: 2px 2px var(--ink); }
 .login-card { padding: clamp(18px, 4vw, 36px); background: white; box-shadow: 6px 6px var(--ink); }
 .input-wrap { border: var(--outline); border-radius: 6px; }
 .submit-btn { background: var(--yellow); color: var(--ink); font-weight: 800; }

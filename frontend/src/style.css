@@ -1,6 +1,6 @@
 :root {
   --ink: #171717;
-  --pink: #ff6699;
+  --accent-color: #66daff;
   --cyan: #00aeec;
   --yellow: #ffef00;
   --outline: 2px solid var(--ink);
@@ -43,6 +43,115 @@ input {
 
 select, textarea { font: inherit; }
 :focus-visible { outline: 3px solid var(--cyan); outline-offset: 3px; }
+
+/* Include dialogs rendered outside the application shell through Teleport. */
+:is(#app .admin-shell, body > .admin-theme-overlay) input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border: var(--outline);
+  border-radius: 4px;
+  background: white;
+  color: var(--ink);
+  box-shadow: 2px 2px var(--ink);
+  vertical-align: middle;
+  cursor: pointer;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) input[type="checkbox"]::before {
+  content: '';
+  width: 10px;
+  height: 6px;
+  border-left: 3px solid currentColor;
+  border-bottom: 3px solid currentColor;
+  transform: translateY(-1px) rotate(-45deg) scale(0);
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) input[type="checkbox"]:checked { background: var(--yellow); }
+:is(#app .admin-shell, body > .admin-theme-overlay) input[type="checkbox"]:checked::before {
+  transform: translateY(-1px) rotate(-45deg) scale(1);
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) input[type="checkbox"]:indeterminate { background: #a9e7fa; }
+:is(#app .admin-shell, body > .admin-theme-overlay) input[type="checkbox"]:indeterminate::before {
+  height: 0;
+  border-left: 0;
+  transform: none;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) input[type="checkbox"]:hover:not(:disabled) { border-color: #007ca9; }
+:is(#app .admin-shell, body > .admin-theme-overlay) input[type="checkbox"]:focus-visible {
+  outline: 3px solid #007ca9;
+  outline-offset: 4px;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) input[type="checkbox"]:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) :is(.category-option, .check-option) {
+  border: 2px solid transparent;
+  border-radius: 6px;
+  gap: 10px;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) :is(.category-option, .check-option):hover { background: #edf9ff; }
+:is(#app .admin-shell, body > .admin-theme-overlay) :is(.category-option, .check-option):has(input:checked) {
+  border-color: var(--ink);
+  background: #fff9b5;
+  color: var(--ink);
+  font-weight: 700;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) :is(.category-option, .check-option):focus-within {
+  outline: 2px solid #007ca9;
+  outline-offset: 2px;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) :is(.batch-panel button, .text-button, .view-button,
+  .more-button, .close-button, .action-link, .video-menu button, .video-menu a,
+  .primary-button, .secondary-button) {
+  border: var(--outline);
+  border-radius: 5px;
+  padding: 7px 11px;
+  background: white;
+  color: var(--ink);
+  box-shadow: 2px 2px var(--ink);
+  font-weight: 700;
+  cursor: pointer;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) :is(.primary-button, .batch-panel .actions button:nth-child(2)) {
+  background: var(--yellow);
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) :is(.batch-panel button, .text-button, .view-button,
+  .more-button, .close-button, .action-link, .video-menu button, .primary-button, .secondary-button):hover:not(:disabled) {
+  background: #d9f5ff;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) button:focus-visible {
+  outline: 3px solid #007ca9;
+  outline-offset: 4px;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) button:enabled:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) :is(.settings-tabs, .segmented, .detail-controls, .tabs) button {
+  border: var(--outline);
+  border-radius: 5px;
+  background: white;
+  color: var(--ink);
+  font-weight: 700;
+}
+:is(#app .admin-shell, body > .admin-theme-overlay) :is(.settings-tabs, .segmented, .detail-controls, .tabs)
+  :is(button.active, button[aria-pressed="true"], button[aria-selected="true"]) {
+  background: var(--yellow);
+  color: var(--ink);
+  box-shadow: 2px 2px var(--ink);
+}
 
 /* Shared surfaces across both workspaces */
 .admin-shell .page-content :is(.card, .panel, .batch-panel, .metric, .account-card, .module-panel,
@@ -99,7 +208,7 @@ select, textarea { font: inherit; }
   box-shadow: none;
 }
 .admin-shell .page-content .metrics > :is(.card, .metric) { background: #fff9b5; }
-.admin-shell .page-content .metrics > :nth-child(4n+2) { background: #ffe4ed; }
+.admin-shell .page-content .metrics > :nth-child(4n+2) { background: #e4f9ff; }
 .admin-shell .page-content .metrics > :nth-child(4n+3) { background: #d9f5ff; }
 .admin-shell .page-content .metrics > :nth-child(4n+4) { background: #d9f9e9; }
 .admin-shell .page-content .metrics :is(.metric-label, small) { color: #454952; }
