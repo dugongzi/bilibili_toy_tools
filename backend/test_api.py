@@ -211,8 +211,9 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_matrix_shared_tasks_and_restore(self):
         creator = await self.create_creator('work')
+        other_creator = await self.create_creator('work')
         a = await self.create_video(creator, 'work')
-        b = await self.create_video(creator, 'work')
+        b = await self.create_video(other_creator, 'work')
         async def configure(video, title):
             response = await self.client.put(f"/api/work/videos/{video['id']}/tasks", json={
                 'version': video['version'], 'task_versions': {}, 'tasks': [
@@ -245,6 +246,30 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.delete(f"/api/work/matrix-groups/{group['id']}?version={current['version']}")
         self.assertEqual(response.status_code, 204, response.text)
         self.assertEqual((await read(a))[0]['title'], 'Shared')
+
+    async def test_matrix_rejects_duplicate_creators(self):
+        first = await self.create_creator('work')
+        second = await self.create_creator('work')
+        a = await self.create_video(first, 'work')
+        duplicate = await self.create_video(first, 'work')
+        b = await self.create_video(second, 'work')
+        path = '/api/work/matrix-groups'
+        payload = {'name': 'Episode', 'source_video_id': a['id'],
+                   'video_versions': {a['id']: a['version']}}
+        self.assertEqual((await self.client.post(path, json=payload)).status_code, 422)
+        payload['video_versions'][duplicate['id']] = duplicate['version']
+        self.assertEqual((await self.client.post(path, json=payload)).status_code, 409)
+        payload['video_versions'] = {a['id']: a['version'], b['id']: b['version']}
+        created = await self.client.post(path, json=payload)
+        self.assertEqual(created.status_code, 200, created.text)
+        group = created.json()
+        joined = await self.client.post(f"{path}/{group['id']}/members", json={
+            'version': group['version'], 'video_versions': {duplicate['id']: duplicate['version']}})
+        self.assertEqual(joined.status_code, 409)
+        b = (await self.client.get(f"/api/work/videos/{b['id']}")).json()
+        moved = await self.client.put(f"/api/work/videos/{b['id']}", json={
+            'version': b['version'], 'creator_id': first['id']})
+        self.assertEqual(moved.status_code, 409)
 
     async def test_work_video_auto_import(self):
         uid = str(uuid4().int)[:20]

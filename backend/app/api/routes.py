@@ -715,10 +715,18 @@ async def get_video(space: Space, identity: UUID, actor: Actor, db: DB):
 
 @router.put('/api/{space}/videos/{identity}')
 async def update_video(space: Space, identity: UUID, payload: VideoUpdate, actor: Actor, db: DB):
+    if space == 'work' and 'creator_id' in payload.model_fields_set:
+        await import_lock(db, f'matrix:{actor.id}')
     row = await lookup(db, WorkVideo if space == 'work' else BenchmarkVideo, identity, actor, True)
     version_check(row, payload.version)
     if 'creator_id' in payload.model_fields_set:
         await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, payload.creator_id, actor, True)
+        if space == 'work' and row.matrix_group_id and payload.creator_id != row.creator_id:
+            duplicate = await db.scalar(select(WorkVideo.id).where(
+                WorkVideo.user_id == actor.id, WorkVideo.matrix_group_id == row.matrix_group_id,
+                WorkVideo.creator_id == payload.creator_id, WorkVideo.id != row.id))
+            if duplicate:
+                raise HTTPException(409, '视频组内每个 UP 主只能有一个视频，请先退出该组')
     if 'category_ids' in payload.model_fields_set:
         row.categories = await categories_for(db, payload.category_ids, space, 'video', actor)
     values = payload.model_dump(exclude={'version', 'category_ids'}, exclude_unset=True)
@@ -768,6 +776,10 @@ async def create_matrix_group(payload: MatrixCreate, actor: Actor, db: DB):
     source = next((v for v in selected if v.id == payload.source_video_id), None)
     if source is None or any(v.matrix_group_id for v in selected):
         raise HTTPException(409, '源视频须在所选视频内，且所选视频不能已加入其他组')
+    if len(selected) < 2:
+        raise HTTPException(422, '创建视频组至少需要选择不同 UP 主的两个视频')
+    if len({v.creator_id for v in selected}) != len(selected):
+        raise HTTPException(409, '同一个视频组内，每个 UP 主只能有一个视频')
     values = [matrix.task_data(task) for task in await matrix.rows(db, source)]
     group = MatrixGroup(user_id=actor.id, name=payload.name, tasks=values)
     db.add(group)
@@ -788,6 +800,10 @@ async def join_matrix_group(identity: UUID, payload: MatrixMembers, actor: Actor
     selected = await matrix_selected(db, payload.video_versions, actor)
     if any(v.matrix_group_id for v in selected):
         raise HTTPException(409, '请先退出原视频组')
+    existing = await matrix.members(db, group)
+    creator_ids = [v.creator_id for v in existing + selected]
+    if len(set(creator_ids)) != len(creator_ids):
+        raise HTTPException(409, '同一个视频组内，每个 UP 主只能有一个视频')
     for video in selected:
         video.original_tasks = [matrix.task_data(task) for task in await matrix.rows(db, video)]
         video.matrix_group_id = group.id
