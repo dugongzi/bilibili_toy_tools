@@ -31,6 +31,7 @@ const notice = ref('')
 const editingUid = ref<string | null>(null)
 const deletingUid = ref<string | null>(null)
 const editName = ref('')
+const editToyUrl = ref('')
 const editCategoryIds = ref<string[]>([])
 const categoryFilter = ref('')
 const filteredCreators = computed(() => creators.value.filter(creator => !categoryFilter.value || creator.categoryIds.includes(categoryFilter.value)))
@@ -68,7 +69,9 @@ onMounted(() => { void refreshWorkData() })
 function openEdit(uid: string, name: string) {
   editingUid.value = uid
   editName.value = name
-  editCategoryIds.value = [...(creators.value.find(item => item.uid === uid)?.categoryIds ?? [])]
+  const creator = creators.value.find(item => item.uid === uid)
+  editToyUrl.value = creator?.toyUrl ?? ''
+  editCategoryIds.value = [...(creator?.categoryIds ?? [])]
   error.value = ''
 }
 
@@ -81,8 +84,8 @@ async function saveName() {
   const creator = creators.value.find(item => item.uid === editingUid.value)
   if (!creator) return
   await operate(async () => {
-    await renameWorkCreator(creator, name, editCategoryIds.value)
-    notice.value = '显示名称和账号分类已更新。'
+    await renameWorkCreator(creator, name, editCategoryIds.value, editToyUrl.value)
+    notice.value = '账号信息和 Toy 入口已保存。'
   })
 }
 
@@ -151,6 +154,7 @@ async function syncCreator() {
         <p class="profile-text"><span v-for="id in creator.categoryIds" :key="id" class="category-tag">{{ creatorCategories.find(category => category.id === id)?.name }}</span><span v-if="!creator.categoryIds.length">暂无账号分类</span></p>
         <p class="profile-text">{{ creator.signature || '暂无签名' }}</p>
         <p class="profile-text official">{{ creator.official_title || (creator.official_type >= 0 || creator.official_role > 0 ? 'B站认证' : '暂无认证') }}<span v-if="creator.official_description"> · {{ creator.official_description }}</span></p>
+        <p class="profile-text" :title="creator.toyUrl">{{ creator.toyUrl ? 'Toy 入口已配置' : '未配置 Toy 入口，请编辑账号' }}</p>
         <div class="stats">
           <div><strong>{{ creator.followers.toLocaleString('zh-CN') }}</strong><span>粉丝数</span></div>
           <div><strong>{{ creator.archive_count.toLocaleString('zh-CN') }}</strong><span>B站投稿数</span></div>
@@ -199,6 +203,9 @@ async function syncCreator() {
         <form @submit.prevent="saveName">
           <label for="creator-name">显示名称</label>
           <input id="creator-name" v-model="editName" type="text" autocomplete="off">
+          <label for="creator-toy-url">Toy 入口地址</label>
+          <input id="creator-toy-url" v-model.trim="editToyUrl" type="url" maxlength="2048" placeholder="https://…" autocomplete="off">
+          <p class="demo-hint">填写该 UP 主发布的 Toy 地址，无需添加 entry 参数。留空时无法复制视频链接，其他作者也不会推荐此账号的资源。</p>
           <fieldset class="category-options" aria-label="账号分类，可多选">
             <legend>账号分类，可多选</legend>
             <label v-for="category in creatorCategories" :key="category.id" class="category-option"><input v-model="editCategoryIds" type="checkbox" :value="category.id">{{ category.name }}</label>

@@ -9,6 +9,7 @@ export type VideoTask = ({ id?: string; version?: number } & ({
 }))
 
 export interface WorkCreator extends CreatorProfile {
+  toyUrl: string
   id: string; version: number; uid: string; name: string; initials: string; followers: number; updatedAt: string; color: string; categoryIds: string[]
 }
 export interface DemoVideo extends VideoProfile {
@@ -59,7 +60,7 @@ export async function loadWorkData() {
     const [creatorRows, videoRows, creatorCategoryRows, videoCategoryRows] = await Promise.all([allRecords('/work/creators'), allRecords('/work/videos'), allRecords('/work/categories?kind=creator'), allRecords('/work/categories?kind=video')])
     const taskRows = await Promise.all(videoRows.map(video => allRecords(`/work/videos/${video.id}/tasks`)))
     if (run !== generation || currentUser.value.id !== owner) return
-    const nextCreators = creatorRows.map(row => ({ ...creatorProfile(row), id: row.id, version: row.version, uid: row.uid!, name: row.name!,
+    const nextCreators = creatorRows.map(row => ({ ...creatorProfile(row), toyUrl: row.toy_url ?? '', id: row.id, version: row.version, uid: row.uid!, name: row.name!,
       initials: Array.from(row.name!)[0] ?? '', followers: row.followers!, updatedAt: row.updatedAt!, color: '#f8e4ec', categoryIds: row.categoryIds ?? [] }))
     const uids = new Map(nextCreators.map(creator => [creator.id, creator.uid]))
     const nextVideos = videoRows.map((row, index) => ({ ...videoProfile(row), id: row.id, version: row.version, creatorId: row.creatorId!, bvid: row.bvid!,
@@ -87,8 +88,8 @@ export async function refreshWorkData() {
 export async function importWorkCreator(uid: string) {
   await saveRecord('/work/creators/import', { uid }, false)
 }
-export async function renameWorkCreator(creator: WorkCreator, name: string, categoryIds: string[] = creator.categoryIds) {
-  await saveRecord(`/work/creators/${creator.id}`, { version: creator.version, name, followers: creator.followers, category_ids: categoryIds }, true)
+export async function renameWorkCreator(creator: WorkCreator, name: string, categoryIds: string[] = creator.categoryIds, toyUrl = creator.toyUrl) {
+  await saveRecord(`/work/creators/${creator.id}`, { version: creator.version, name, followers: creator.followers, category_ids: categoryIds, toy_url: toyUrl.trim() || null }, true)
 }
 export async function deleteWorkCreator(creator: WorkCreator) {
   await request(`/work/creators/${creator.id}?version=${creator.version}`, 'DELETE')

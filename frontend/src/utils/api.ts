@@ -181,7 +181,7 @@ export const statLabels: Record<string, string> = { aid: 'AV 号', view: '播放
 export interface RecordModel extends Partial<CreatorProfile>, Partial<VideoProfile> {
   id: string; version: number; name?: string; uid?: string; followers?: number; associated_count?: number;
   creatorId?: string; bvid?: string; title?: string; category?: string; views?: number; likes?: number;
-  publishedAt?: string; categoryIds?: string[]; createdBy?: string; createdByName?: string;
+  toy_url?: string | null; publishedAt?: string; categoryIds?: string[]; createdBy?: string; createdByName?: string;
   updatedByName?: string; createdAt?: string; updatedAt?: string; kind?: string; intro?: string;
   instruction?: string; skillName?: string; skillDescription?: string; description?: string;
   position?: number; links?: { label: string; url: string; code: string; position: number }[];
