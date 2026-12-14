@@ -3,6 +3,7 @@ import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {author, share, toy, video, user} from 'bilibili-toy'
 import {eventPayload, claimIdentity, recommendationItems, visitorId, recommendationMetadata as batchMetadata, recommendationExpired, clickedRecommendation} from './growth.mjs'
 import qwenworkLogo from './assets/qwenwork-logo.png'
+import {formatDateTime} from './date-time.mjs'
 
 type Resource = {
   id: string;
@@ -898,7 +899,7 @@ onBeforeUnmount(() => {
             <div class="card-content">
               <div class="card-meta"><span v-if="item.categories.length" class="category-label"
                                            :class="`category-${index % 4}`">{{ item.categories.join(' / ') }}</span>
-                <time>{{ item.published_at }}</time>
+                <time :datetime="item.published_at">{{ formatDateTime(item.published_at) }}</time>
               </div>
               <h3>
                 <button @click.stop="goBilibili('video', item.bvid)">{{ item.title }}</button>
