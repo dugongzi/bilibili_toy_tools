@@ -291,6 +291,8 @@ async def refresh_creator(space: Space, identity: UUID, payload: CreatorRefresh,
     version = payload.version
     version_check(row, version)
     uid = row.uid
+    from types import SimpleNamespace
+    actor = SimpleNamespace(id=actor.id, name=actor.name)
     await db.rollback()
     profile = await bili_service.read_creator(uid)
     row = await lookup(db, model, identity, actor, True)
