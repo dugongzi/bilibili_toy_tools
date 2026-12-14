@@ -39,6 +39,16 @@ jobs:
           ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Package Toy frontend
+        working-directory: bilibili_frontend
+        run: |
+          npm install -g pnpm@12.26.0
+          pnpm install --frozen-lockfile
+          pnpm run build:zip
+
       - name: Build admin UI and API image
         run: |
           docker build --pull \
@@ -64,7 +74,7 @@ jobs:
             exit 0
           fi
           gh release create "$TAG" --verify-tag --generate-notes --title "$TAG" \
-            docker-compose.1panel.yml --notes "Docker / 1Panel  ·  Linux amd64
+            docker-compose.1panel.yml bilibili_frontend/dist/bilibili_frontend.zip --notes "Docker / 1Panel  ·  Linux amd64
 
-          - `$IMAGE:$TAG`
-          - `$IMAGE:latest`"
+          - $IMAGE:$TAG
+          - $IMAGE:latest"
