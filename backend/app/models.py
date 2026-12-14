@@ -126,6 +126,8 @@ class VideoProfile:
 
 class WorkVideo(Identity, Versioned, VideoProfile, Base):
     __tablename__ = 'work_videos'
+    matrix_group_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey('matrix_groups.id', ondelete='SET NULL'), index=True)
+    original_tasks: Mapped[list | None] = mapped_column(JSON)
     __table_args__ = (
         UniqueConstraint('user_id', 'bvid'),
         ForeignKeyConstraint(('creator_id', 'user_id'), ('work_creators.id', 'work_creators.user_id'), ondelete='CASCADE', name='fk_work_videos_creator_owner'),
@@ -140,6 +142,13 @@ class WorkVideo(Identity, Versioned, VideoProfile, Base):
     likes: Mapped[int] = mapped_column(default=0)
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     categories: Mapped[list['WorkVideoCategory']] = relationship(secondary=work_video_categories, lazy='selectin')
+
+
+class MatrixGroup(Identity, Versioned, Base):
+    __tablename__ = 'matrix_groups'
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    tasks: Mapped[list] = mapped_column(JSON, default=list)
 
 
 class VideoTask(Identity, Versioned, Base):

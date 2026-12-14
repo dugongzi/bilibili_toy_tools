@@ -150,6 +150,21 @@ class CreatorInput(Input):
         return normalized
 
 
+class MatrixCreate(Input):
+    name: Name
+    source_video_id: UUID
+    video_versions: dict[UUID, int] = Field(min_length=1, max_length=1000)
+
+
+class MatrixMembers(Input):
+    version: int = Field(ge=1, strict=True)
+    video_versions: dict[UUID, int] = Field(min_length=1, max_length=1000)
+
+
+class CreatorRefresh(Input):
+    version: int = Field(ge=1, strict=True)
+
+
 class CreatorImport(Input):
     uid: str = Field(pattern=r'^[0-9]{1,32}$')
 

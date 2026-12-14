@@ -19,7 +19,10 @@ from starlette.concurrency import run_in_threadpool
 
 from app.auth import Actor, Admin, COOKIE, DB, check_password, current_user, hash_password, token_hash
 from app.config import settings
+from app.models import MatrixGroup
 from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, QwenConfig, Session, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
+from app.schemas import MatrixCreate, MatrixMembers
+from app.schemas import CreatorRefresh
 from app.schemas import RuntimeLogConfigInput, DebugClaim, PublicClaim, DownloadClick, CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
 from app.services.public_images import thumbnail
 from app.services import bili_service, skill_service, resource_entry_service, runtime_logs, growth_service
@@ -31,7 +34,7 @@ Size = Annotated[int, Query(ge=1, le=100)]
 
 
 def encode(row):
-    data = {column.name: getattr(row, column.name) for column in row.__table__.columns if column.name not in ('password_hash', 'token_hash', 'user_id')}
+    data = {column.name: getattr(row, column.name) for column in row.__table__.columns if column.name not in ('original_tasks', 'password_hash', 'token_hash', 'user_id')}
     if isinstance(row, (WorkCreator, BenchmarkCreator, WorkVideo, BenchmarkVideo)):
         data['category_ids'] = sorted((item.id for item in row.categories), key=str)
     if isinstance(row, VideoTask):
@@ -281,6 +284,25 @@ async def import_creator(space: Space, payload: CreatorImport, actor: Actor, db:
     return await create_creator(space, profile, actor, db)
 
 
+@router.post('/api/{space}/creators/{identity}/refresh')
+async def refresh_creator(space: Space, identity: UUID, payload: CreatorRefresh, actor: Actor, db: DB):
+    model = WorkCreator if space == 'work' else BenchmarkCreator
+    row = await lookup(db, model, identity, actor)
+    version = payload.version
+    version_check(row, version)
+    uid = row.uid
+    await db.rollback()
+    profile = await bili_service.read_creator(uid)
+    row = await lookup(db, model, identity, actor, True)
+    version_check(row, version)
+    for key, value in profile.model_dump(exclude={'uid', 'category_ids'}).items():
+        setattr(row, key, value)
+    if space == 'benchmark':
+        row.updated_by, row.updated_by_name = actor.id, actor.name
+    row.version += 1
+    return await finish(db, row)
+
+
 @router.post('/api/{space}/creators/{identity}/sync')
 async def sync_creator(space: Space, identity: UUID, version: Annotated[int, Query(ge=1)], request: Request, actor: Actor, db: DB, stream: bool = False, limit: Annotated[int, Query(ge=1, le=1000)] = 5):
     row = await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, identity, actor)
@@ -305,7 +327,8 @@ async def sync_creator(space: Space, identity: UUID, version: Annotated[int, Que
                         videos = await bili_service.read_latest_videos(uid, creator_id, report, limit=limit)
                         await report({'stage': 'write', **state})
                         result = await write_synced_videos(space, identity, version, request, session, videos)
-                        await report({'stage': 'complete', **state, 'synced_count': result['synced_count'], 'result': result})
+                        result['failed_count'] = max(0, (state['total'] or 0) - len(videos))
+                        await report({'stage': 'complete', **state, 'synced_count': result['synced_count'], 'failed_count': result['failed_count'], 'result': result})
                     except asyncio.CancelledError:
                         await session.rollback()
                         raise
@@ -368,6 +391,8 @@ async def write_synced_videos(space, identity, version, request, db, videos):
             if space == 'work':
                 values['user_id'] = actor.id
             db.add(model(**values))
+    if videos and not row.avatar_url:
+        row.avatar_url = videos[0].owner_avatar_url
     if space == 'benchmark':
         row.updated_by, row.updated_by_name = actor.id, actor.name
     row.version += 1
@@ -672,7 +697,7 @@ async def import_work_video_profile(profile, video, actor, db, skip_existing=Fal
         db.add(creator)
         await db.flush()
     else:
-        for key, value in profile.model_dump(exclude={'uid', 'name', 'category_ids'}).items():
+        for key, value in profile.model_dump(exclude={'uid', 'name', 'category_ids'}, exclude_unset=True).items():
             setattr(creator, key, value)
         creator.version += 1
     video.creator_id = creator.id
@@ -706,6 +731,97 @@ async def delete_video(space: Space, identity: UUID, version: Annotated[int, Que
     row = await lookup(db, WorkVideo if space == 'work' else BenchmarkVideo, identity, actor, True)
     version_check(row, version)
     await db.delete(row)
+    await db.commit()
+
+
+async def matrix_owned(db, identity, actor):
+    row = await db.scalar(select(MatrixGroup).where(
+        MatrixGroup.id == identity, MatrixGroup.user_id == actor.id).with_for_update())
+    if not row:
+        raise HTTPException(404, '视频组不存在')
+    return row
+
+
+async def matrix_selected(db, versions, actor):
+    result = []
+    for identity in sorted(versions, key=str):
+        video = await lookup(db, WorkVideo, identity, actor, True)
+        version_check(video, versions[identity])
+        result.append(video)
+    return result
+
+
+@router.get('/api/work/matrix-groups')
+async def matrix_groups(actor: Actor, db: DB):
+    groups = (await db.scalars(select(MatrixGroup).where(MatrixGroup.user_id == actor.id)
+                              .order_by(MatrixGroup.created_at.desc()))).all()
+    return [encode(group) for group in groups]
+
+
+@router.post('/api/work/matrix-groups')
+async def create_matrix_group(payload: MatrixCreate, actor: Actor, db: DB):
+    from app.services import matrix_service as matrix
+    await import_lock(db, f'matrix:{actor.id}')
+    selected = await matrix_selected(db, payload.video_versions, actor)
+    source = next((v for v in selected if v.id == payload.source_video_id), None)
+    if source is None or any(v.matrix_group_id for v in selected):
+        raise HTTPException(409, '源视频须在所选视频内，且所选视频不能已加入其他组')
+    values = [matrix.task_data(task) for task in await matrix.rows(db, source)]
+    group = MatrixGroup(user_id=actor.id, name=payload.name, tasks=values)
+    db.add(group)
+    await db.flush()
+    for video in selected:
+        video.original_tasks = [matrix.task_data(task) for task in await matrix.rows(db, video)]
+        video.matrix_group_id = group.id
+        await matrix.replace(db, video, values)
+    return await finish(db, group)
+
+
+@router.post('/api/work/matrix-groups/{identity}/members')
+async def join_matrix_group(identity: UUID, payload: MatrixMembers, actor: Actor, db: DB):
+    from app.services import matrix_service as matrix
+    await import_lock(db, f'matrix:{actor.id}')
+    group = await matrix_owned(db, identity, actor)
+    version_check(group, payload.version)
+    selected = await matrix_selected(db, payload.video_versions, actor)
+    if any(v.matrix_group_id for v in selected):
+        raise HTTPException(409, '请先退出原视频组')
+    for video in selected:
+        video.original_tasks = [matrix.task_data(task) for task in await matrix.rows(db, video)]
+        video.matrix_group_id = group.id
+        await matrix.replace(db, video, group.tasks)
+    group.version += 1
+    return await finish(db, group)
+
+
+@router.post('/api/work/matrix-groups/leave')
+async def leave_matrix_group(payload: MatrixMembers, actor: Actor, db: DB):
+    from app.services import matrix_service as matrix
+    await import_lock(db, f'matrix:{actor.id}')
+    selected = await matrix_selected(db, payload.video_versions, actor)
+    for video in selected:
+        if not video.matrix_group_id:
+            raise HTTPException(409, '所选视频已退出组，请刷新')
+        group = await matrix_owned(db, video.matrix_group_id, actor)
+        group.version += 1
+        await matrix.replace(db, video, video.original_tasks or [])
+        video.matrix_group_id = None
+        video.original_tasks = None
+    await db.commit()
+    return {'updated': len(selected)}
+
+
+@router.delete('/api/work/matrix-groups/{identity}', status_code=204)
+async def delete_matrix_group(identity: UUID, version: int, actor: Actor, db: DB):
+    from app.services import matrix_service as matrix
+    await import_lock(db, f'matrix:{actor.id}')
+    group = await matrix_owned(db, identity, actor)
+    version_check(group, version)
+    for video in await matrix.members(db, group):
+        await matrix.replace(db, video, video.original_tasks or [])
+        video.matrix_group_id = None
+        video.original_tasks = None
+    await db.delete(group)
     await db.commit()
 
 
@@ -895,8 +1011,14 @@ async def preview_download_click(identity: UUID, request: Request, actor: Actor,
 
 @router.put('/api/work/videos/{video_id}/tasks')
 async def replace_tasks(video_id: UUID, payload: TaskCollection, actor: Actor, db: DB):
+    await import_lock(db, f'matrix:{actor.id}')
     video = await lookup(db, WorkVideo, video_id, actor, True)
     version_check(video, payload.version)
+    if video.matrix_group_id:
+        from app.services.matrix_service import update_group_tasks
+        result = await update_group_tasks(db, actor, video, payload)
+        await db.commit()
+        return result
     previous = (await db.scalars(select(VideoTask).where(VideoTask.video_id == video_id).with_for_update())).all()
     if {row.id: row.version for row in previous} != payload.task_versions:
         raise HTTPException(409, '任务版本冲突，请刷新后重新编辑')
@@ -918,7 +1040,10 @@ async def replace_tasks(video_id: UUID, payload: TaskCollection, actor: Actor, d
 
 @router.post('/api/work/videos/{video_id}/tasks')
 async def create_task(video_id: UUID, payload: TaskInput, actor: Actor, db: DB):
-    await lookup(db, WorkVideo, video_id, actor, True)
+    await import_lock(db, f'matrix:{actor.id}')
+    video = await lookup(db, WorkVideo, video_id, actor, True)
+    if video.matrix_group_id:
+        raise HTTPException(409, '共享任务请使用视频任务配置整体保存')
     row = VideoTask(video_id=video_id, **payload.model_dump(exclude={'links'}))
     row.links = [TaskLink(**link.model_dump()) for link in payload.links]
     db.add(row)
@@ -926,9 +1051,13 @@ async def create_task(video_id: UUID, payload: TaskInput, actor: Actor, db: DB):
 
 
 async def owned_task(db, identity, actor):
+    await import_lock(db, f'matrix:{actor.id}')
     row = await db.scalar(select(VideoTask).join(WorkVideo).where(VideoTask.id == identity, WorkVideo.user_id == actor.id).with_for_update(of=VideoTask))
     if row is None:
         raise HTTPException(404, '任务不存在')
+    video = await lookup(db, WorkVideo, row.video_id, actor)
+    if video.matrix_group_id:
+        raise HTTPException(409, '共享任务请使用视频任务配置整体保存')
     return row
 
 

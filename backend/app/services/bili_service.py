@@ -107,7 +107,7 @@ async def close_bili_client():
 
 def _check_limit(response, payload=None):
     global _cooldown_until
-    if response.status_code in (412, 429) or (isinstance(payload, dict) and payload.get('code') == -412):
+    if response.status_code in (412, 429) or (isinstance(payload, dict) and payload.get('code') in (-412, -352)):
         _cooldown_until = perf_counter() + 60
         logger.warning('B 站请求受限 path=%s status=%s', response.request.url.path, response.status_code)
         raise HTTPException(503, 'B 站暂时限制请求，请稍后重试')
@@ -173,6 +173,13 @@ async def _request_data(client, path, params):
         logger.exception('B 站请求或响应处理异常 path=%s params=%s 耗时=%.3f秒',
                          path, params, perf_counter() - started_at)
         raise HTTPException(502, 'B 站响应无效或连接失败，请稍后重试') from None
+
+
+def creator_from_owner(owner):
+    values = {'uid': str(owner['mid']), 'name': owner['name']}
+    if owner.get('face'):
+        values['avatar_url'] = owner['face']
+    return CreatorInput(**values)
 
 
 async def read_creator(uid):
@@ -281,7 +288,15 @@ async def read_latest_videos(uid, creator_id, progress=None, limit=5):
     videos = []
     for index, bvid in enumerate(unique_bvids, 1):
         await report('detail_start', bvid=bvid, index=index, done=index - 1, total=total)
-        video = await read_video(bvid, creator_id, uid)
+        try:
+            video = await read_video(bvid, creator_id, uid)
+        except HTTPException as exc:
+            if exc.status_code not in (422, 502, 503, 504):
+                raise
+            logger.warning('跳过无法读取的视频 uid=%s bvid=%s status=%s', uid, bvid, exc.status_code)
+            await report('detail_failed', bvid=bvid, index=index, done=index, total=total,
+                         status=exc.status_code, message=str(exc.detail))
+            continue
         videos.append(video)
         await report('detail_done', bvid=bvid, index=index, title=video.title, done=index, total=total)
     return videos
@@ -320,7 +335,13 @@ async def read_video_with_creator(value):
     data = await fetch_data('/x/web-interface/view', {'bvid': bvid})
     try:
         uid = str(data['owner']['mid'])
-        profile = await read_creator(uid)
+        try:
+            profile = await read_creator(uid)
+        except HTTPException as exc:
+            if exc.status_code not in (502, 503, 504):
+                raise
+            logger.warning('作者完整资料暂不可用，使用视频作者资料 uid=%s', uid)
+            profile = creator_from_owner(data['owner'])
         if data['bvid'] != bvid:
             raise ValueError('BV mismatch')
         video = video_from_detail(data, uuid4())
