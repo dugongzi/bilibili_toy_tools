@@ -4,19 +4,34 @@ import {readFileSync} from 'node:fs'
 import ts from 'typescript'
 
 const app = readFileSync(new URL('./App.vue', import.meta.url), 'utf8')
-const initialization = app.slice(app.indexOf('onMounted(async () => {'), app.indexOf('\nfunction formatDuration('))
+const initialization = 'let libraryRequest = 0; const libraryLoading = {}, libraryError = {};\n'
+  + app.slice(app.indexOf('const entryHeaders ='), app.indexOf('onBeforeUnmount(() => { ++libraryRequest'))
+  + app.slice(app.indexOf('onMounted(async () => {'), app.indexOf('\nfunction formatDuration('))
 const compiled = ts.transpileModule(initialization, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText
 const first = {id: 'first', bvid: 'BV-first', cover_url: '', categories: []}
 const target = {id: 'target', bvid: 'BV-target', cover_url: '', categories: []}
 
-async function initialize({search = '?entry=Abcdef012345_-XY', videos = [first, target], fromBvid = target.bvid, status = 200, fail = false, localPreview = false} = {}) {
+async function initialize({search = '?entry=Abcdef012345_-XY', videos = [first, target], fromBvid = target.bvid, status = 200, fail = false, localPreview = false, stream = false} = {}) {
   const state = Object.fromEntries(['creator', 'resources', 'promo', 'fromBvid', 'status', 'resourceTotal', 'allResourceTotal', 'resourceCategories', 'currentPage'].map(name => [name, {value: null}]))
   const requests = [], events = [], opened = []
   let mounted, sdkCalls = 0
   const fetch = async url => {
     requests.push(url)
     if (fail) throw new Error('Network unavailable')
-    return {status, ok: status === 200, json: async () => ({creator: {uid: 1, avatar_url: ''}, videos, from_bvid: fromBvid})}
+    if (stream) {
+      const bytes = new TextEncoder().encode([
+        {type: 'header', creator: {uid: 1, name: '作者'}, source_video: target, from_bvid: target.bvid},
+        {type: 'page', total: videos.length, all_total: videos.length, categories: [], page: 1},
+        ...videos.map(video => ({type: 'video', video})), {type: 'done'},
+      ].map(frame => JSON.stringify(frame)).join('\n'))
+      return new Response(new ReadableStream({
+        start(controller) {
+          for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+          controller.close()
+        },
+      }), {headers: {'Content-Type': 'application/x-ndjson'}})
+    }
+    return {status, headers: new Headers(), ok: status === 200, json: async () => ({creator: {uid: 1, avatar_url: ''}, videos, from_bvid: fromBvid})}
   }
   new Function('onMounted', 'window', 'apiFetch', 'creator', 'resources', 'promo', 'fromBvid', 'status', 'track', 'openModal', 'localPreview', 'ensureSdk', 'resourceTotal', 'allResourceTotal', 'resourceCategories', 'currentPage', compiled)(
     callback => {mounted = callback}, {location: {search}}, fetch,
@@ -28,6 +43,14 @@ async function initialize({search = '?entry=Abcdef012345_-XY', videos = [first, 
   await mounted()
   return {state, requests, events, opened, sdkCalls}
 }
+
+test('流式入口跨字节分块后仍能解析中文、打开目标并展示完整列表', async () => {
+  const result = await initialize({stream: true})
+  assert.equal(result.state.creator.value.name, '作者')
+  assert.deepEqual(result.state.resources.value, [first, target])
+  assert.deepEqual(result.opened, [target])
+  assert.deepEqual(result.events, [['page_view', target.id]])
+})
 
 test('entry 加载后按后端 from_bvid 自动打开对应资源，并保留访问与 SDK 初始化', async () => {
   const result = await initialize()

@@ -38,6 +38,21 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(thumbnail(image + '?signed=1'), image + '?signed=1')
         self.assertEqual(thumbnail(thumbnail(image)), thumbnail(image))
 
+    async def test_entry_stream(self):
+        import json
+
+        _, video = await self.resource()
+        link = await self.client.post(f'/api/work/videos/{video["id"]}/resource-link')
+        params = {'entry': link.json()['url'].split('entry=')[1]}
+        original = (await self.client.get('/api/public/entry', params=params)).json()
+        response = await self.client.get('/api/public/entry', params=params,
+                                         headers={'Accept': 'application/x-ndjson'})
+        self.assertEqual(response.headers['x-accel-buffering'], 'no')
+        frames = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual([frame['type'] for frame in frames], ['header', 'page', 'video', 'done'])
+        self.assertEqual(frames[0]['source_video'], original['source_video'])
+        self.assertEqual(frames[2]['video'], original['videos'][0])
+
     async def test_events_claims_and_isolation(self):
         creator, video = await self.resource()
         path = f'/api/public/videos/{video["id"]}'

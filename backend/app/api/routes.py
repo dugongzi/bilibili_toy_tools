@@ -11,7 +11,7 @@ from uuid import UUID
 from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from app.db import SessionLocal
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -382,7 +382,7 @@ def public_resource(video):
             'duration': video.duration, 'categories': [category.name for category in video.categories]}
 
 
-async def public_creator_data(creator, db, page=1, page_size=6, search='', category=''):
+async def public_page(creator, db, page, page_size, search, category):
     conditions = [WorkVideo.creator_id == creator.id, WorkVideo.user_id == creator.user_id,
                   select(VideoTask.id).where(VideoTask.video_id == WorkVideo.id).exists()]
     all_total = await db.scalar(select(func.count()).select_from(WorkVideo).where(*conditions))
@@ -397,17 +397,17 @@ async def public_creator_data(creator, db, page=1, page_size=6, search='', categ
                               WorkVideo.categories.any(WorkVideoCategory.name.icontains(keyword, autoescape=True))))
     if category:
         conditions.append(WorkVideo.categories.any(WorkVideoCategory.name == category))
-    total = await db.scalar(select(func.count()).select_from(WorkVideo).where(*conditions))
+    total = all_total if not keyword and not category else await db.scalar(select(func.count()).select_from(WorkVideo).where(*conditions))
     page = min(page, max(1, (total + page_size - 1) // page_size))
-    rows = (await db.scalars(select(WorkVideo).where(*conditions)
-        .order_by(WorkVideo.published_at.desc(), WorkVideo.id)
-        .offset((page - 1) * page_size).limit(page_size))).all()
-    promo, _ = await read_qwen_config(db, creator.user_id)
-    return {'promo': promo, 'creator': {'uid': creator.uid, 'name': creator.name,
-            'avatar_url': thumbnail(creator.avatar_url, avatar=True), 'signature': creator.signature},
-            'videos': [public_resource(video) for video in rows],
-            'page': page, 'page_size': page_size, 'total': total,
-            'all_total': all_total, 'categories': categories}
+    query = (select(WorkVideo).where(*conditions)
+             .order_by(WorkVideo.published_at.desc(), WorkVideo.id)
+             .offset((page - 1) * page_size).limit(page_size))
+    return query, {'page': page, 'page_size': page_size, 'total': total,
+                   'all_total': all_total, 'categories': categories}
+
+
+def entry_frame(kind, **data):
+    return json.dumps(jsonable_encoder({'type': kind, **data}), ensure_ascii=False) + '\n'
 
 
 @router.post('/api/work/videos/{video_id}/resource-link')
@@ -423,7 +423,7 @@ async def create_resource_link(video_id: UUID, actor: Actor, db: DB):
 
 
 @router.get('/api/public/entry')
-async def public_entry(db: DB, entry: Annotated[str, Query(min_length=16, max_length=16)],
+async def public_entry(request: Request, db: DB, entry: Annotated[str, Query(min_length=16, max_length=16)],
                        page: Page = 1, page_size: Size = 6,
                        search: Annotated[str, Query(max_length=200)] = '',
                        category: Annotated[str, Query(max_length=200)] = '',
@@ -440,7 +440,6 @@ async def public_entry(db: DB, entry: Annotated[str, Query(min_length=16, max_le
     user = await db.get(User, video.user_id)
     if creator is None or user is None or not user.enabled:
         raise HTTPException(404, '资源链接对应的视频或作者已失效')
-    data = await public_creator_data(creator, db, page, page_size, search, category)
     target_id = video_id or video.id
     target = await db.scalar(select(WorkVideo).where(
         WorkVideo.id == target_id, WorkVideo.creator_id == creator.id,
@@ -448,8 +447,33 @@ async def public_entry(db: DB, entry: Annotated[str, Query(min_length=16, max_le
         select(VideoTask.id).where(VideoTask.video_id == WorkVideo.id).exists()))
     if video_id and target is None:
         raise HTTPException(404, '该作者的资源不存在或未配置任务')
-    return {**data, 'from_bvid': video.bvid,
-            'source_video': public_resource(target) if target else None}
+    promo, _ = await read_qwen_config(db, creator.user_id)
+    header = {'promo': promo, 'from_bvid': video.bvid,
+              'creator': {'uid': creator.uid, 'name': creator.name,
+                          'avatar_url': thumbnail(creator.avatar_url, avatar=True),
+                          'signature': creator.signature},
+              'source_video': public_resource(target) if target else None}
+
+    async def frames():
+        yield entry_frame('header', **header)
+        query, meta = await public_page(creator, db, page, page_size, search, category)
+        yield entry_frame('page', **meta)
+        rows = await db.stream_scalars(query.execution_options(yield_per=6))
+        try:
+            async for row in rows:
+                yield entry_frame('video', video=public_resource(row))
+        finally:
+            await rows.close()
+        yield entry_frame('done')
+
+    headers = {'Vary': 'Accept', 'Cache-Control': 'no-store, no-transform'}
+    if 'application/x-ndjson' in request.headers.get('accept', ''):
+        return StreamingResponse(frames(), media_type='application/x-ndjson',
+                                 headers={**headers, 'X-Accel-Buffering': 'no'})
+    query, meta = await public_page(creator, db, page, page_size, search, category)
+    rows = (await db.scalars(query)).all()
+    return JSONResponse(jsonable_encoder({**header, **meta, 'videos': [public_resource(row) for row in rows]}),
+                        headers=headers)
 
 
 @router.get('/api/{space}/creators/{identity}')

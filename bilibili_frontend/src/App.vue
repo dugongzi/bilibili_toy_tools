@@ -339,10 +339,82 @@ function resetLibrary() {
   resources.value = []
   void loadLibrary()
 }
+const entryHeaders = {Accept: 'application/x-ndjson'}
+
 function restoreOriginal(event: Event) {
   const image = event.currentTarget as HTMLImageElement
   const original = image.src.replace(/@(?:128w_128h|480w_270h)_1c_75q\.webp$/, '')
   if (original !== image.src) image.src = original
+}
+
+type EntryHeader = Pick<PublicData, 'creator' | 'promo' | 'from_bvid' | 'source_video'>
+type EntryPage = Pick<PublicData, 'page' | 'total' | 'all_total' | 'categories'>
+type EntryFrame = ({type: 'header'} & EntryHeader) | ({type: 'page'} & EntryPage)
+  | {type: 'video'; video: Resource} | {type: 'done'}
+
+async function* entryFrames(response: Response): AsyncGenerator<EntryFrame> {
+  if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
+    const data = await response.json() as PublicData
+    if (!data.creator || !Array.isArray(data.videos)) throw new Error('Invalid entry')
+    yield {type: 'header', ...data, source_video: data.source_video ?? data.videos.find(v => v.bvid === data.from_bvid)}
+    yield {type: 'page', ...data}
+    for (const video of data.videos) yield {type: 'video', video}
+    return
+  }
+  const decoder = new TextDecoder()
+  const reader = response.body?.getReader()
+  let pending = reader ? '' : await response.text()
+  try {
+    while (true) {
+      const chunk = await reader?.read()
+      const done = !chunk || chunk.done
+      pending += decoder.decode(chunk?.value, {stream: !done})
+      const lines = pending.split('\n')
+      pending = done ? '' : lines.pop()!
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const frame = JSON.parse(line) as EntryFrame
+        if (frame.type === 'done') return
+        yield frame
+      }
+      if (done) throw new Error('Incomplete entry stream')
+    }
+  } finally {
+    await reader?.cancel().catch(() => {})
+    reader?.releaseLock()
+  }
+}
+
+async function displayEntry(response: Response, version: number, initial: boolean) {
+  let tracked = false
+  for await (const frame of entryFrames(response)) {
+    if (version !== libraryRequest) return
+    if (frame.type === 'header') {
+      resources.value = []
+      if (!initial) continue
+      creator.value = frame.creator
+      promo.value = frame.promo || null
+      fromBvid.value = frame.from_bvid || ''
+      status.value = ''
+      if (frame.source_video) {
+        track('page_view', frame.source_video.id)
+        tracked = true
+        openModal(frame.source_video)
+      }
+      if (!localPreview) void ensureSdk().catch(() => {})
+    } else if (frame.type === 'page') {
+      resourceTotal.value = frame.total
+      allResourceTotal.value = frame.all_total
+      resourceCategories.value = frame.categories
+      currentPage.value = frame.page
+    } else if (frame.type === 'video') {
+      resources.value.push(frame.video)
+      if (initial && !tracked) {
+        track('page_view', frame.video.id)
+        tracked = true
+      }
+    }
+  }
 }
 
 onBeforeUnmount(() => { ++libraryRequest })
@@ -353,15 +425,9 @@ async function loadLibrary() {
   const query = new URLSearchParams({entry: entryId, page: String(currentPage.value), page_size: String(pageSize), search: submittedSearch.value})
   if (category.value !== '全部资源') query.set('category', category.value)
   try {
-    const response = await apiFetch(`/api/public/entry?${query}`, {signal: AbortSignal.timeout(15000)})
+    const response = await apiFetch(`/api/public/entry?${query}`, {headers: entryHeaders, signal: AbortSignal.timeout(15000)})
     if (!response.ok) throw new Error()
-    const data = await response.json() as PublicData
-    if (version !== libraryRequest) return
-    resources.value = data.videos
-    resourceTotal.value = data.total
-    allResourceTotal.value = data.all_total
-    resourceCategories.value = data.categories
-    currentPage.value = data.page
+    await displayEntry(response, version, false)
   } catch {
     if (version === libraryRequest) { resources.value = []; libraryError.value = '资源列表加载失败，请重试。' }
   } finally {
@@ -387,8 +453,13 @@ onMounted(async () => {
     status.value = '资源链接无效，请重新获取。';
     return
   }
+  const version = ++libraryRequest
+  libraryLoading.value = true
   try {
-    const response = await apiFetch(`/api/public/entry?entry=${encodeURIComponent(entry)}`)
+    const response = await apiFetch(`/api/public/entry?entry=${encodeURIComponent(entry)}`, {
+      headers: entryHeaders, signal: AbortSignal.timeout(15000),
+    })
+    if (version !== libraryRequest) return
     if ([400, 422].includes(response.status)) {
       status.value = '资源链接无效或已失效，请重新获取。';
       return
@@ -405,27 +476,13 @@ onMounted(async () => {
       status.value = `加载失败（${response.status}），请稍后重试。`;
       return
     }
-    const data = await response.json() as PublicData
-    if (!data.creator || !Array.isArray(data.videos)) throw new Error('Invalid response')
-    const secureBilibiliImage = (url: string) => url.replace(/^http:\/\/(i\d+\.hdslb\.com)\//i, 'https://$1/')
-    creator.value = {...data.creator, avatar_url: secureBilibiliImage(data.creator.avatar_url)}
-    resources.value = data.videos.map(video => ({...video, cover_url: secureBilibiliImage(video.cover_url)}))
-    resourceTotal.value = data.total
-    allResourceTotal.value = data.all_total
-    resourceCategories.value = data.categories
-    currentPage.value = data.page
-    promo.value = data.promo || null
-    fromBvid.value = data.from_bvid || ''
-    status.value = ''
-    const entryResource = data.source_video || resources.value.find(resource => resource.bvid === fromBvid.value)
-    const source = entryResource || resources.value[0]
-    if (source) track('page_view', source.id)
-    if (entryResource) openModal(entryResource)
-
-    if (!localPreview) void ensureSdk().catch(() => {
-    })
+    await displayEntry(response, version, true)
   } catch {
-    status.value = '加载失败，请检查网络或稍后重试。'
+    if (version !== libraryRequest) return
+    if (creator.value) libraryError.value = '资源列表加载中断，请重试。'
+    else status.value = '加载失败，请检查网络或稍后重试。'
+  } finally {
+    if (version === libraryRequest) libraryLoading.value = false
   }
 })
 
@@ -992,7 +1049,7 @@ onBeforeUnmount(() => {
         <p v-if="!libraryLoading && !libraryError" class="results-note" aria-live="polite">共 {{ resourceTotal }} 个资源<span v-if="resourceTotal">第 {{ currentPage }} / {{ totalPages }} 页 · 每页 {{ pageSize }} 个</span></p>
         <p v-if="libraryLoading" class="helper" role="status">正在加载资源…</p>
         <p v-else-if="libraryError" class="helper" role="alert">{{ libraryError }} <button class="text-link" @click="loadLibrary">重试</button></p>
-        <div v-else-if="visibleResources.length" class="resource-grid">
+        <div v-if="visibleResources.length" class="resource-grid">
           <article v-for="(item, index) in visibleResources" :key="item.id" class="resource-card" role="link"
                    tabindex="0" :aria-label="`观看视频：${item.title}`" @click="goBilibili('video', item.bvid)"
                    @keydown.enter.self.prevent="goBilibili('video', item.bvid)">
@@ -1028,7 +1085,7 @@ onBeforeUnmount(() => {
             </div>
           </article>
         </div>
-        <div v-else class="empty-state">
+        <div v-else-if="!libraryLoading && !libraryError" class="empty-state">
           <svg class="icon">
             <use href="#i-search"/>
           </svg>
