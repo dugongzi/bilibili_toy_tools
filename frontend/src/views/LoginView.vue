@@ -701,4 +701,27 @@ form {
     align-items: flex-start;
   }
 }
+
+.auth-page { background: var(--paper); }
+.brand-panel {
+  background: repeating-conic-gradient(from 8deg at 75% 42%, transparent 0deg 15deg, #ffffff36 15deg 18deg, transparent 18deg 32deg), var(--cyan);
+  border-right: var(--outline);
+}
+.glow, .grid-lines { display: none; }
+.brand-panel :is(.brand-name, .brand-copy p, .brand-footer, .feature-list li) { color: var(--ink); font-weight: 650; }
+.brand-name b, .brand-copy h1 em { background: var(--yellow); color: var(--ink); padding: 0 6px; border: var(--outline); }
+.brand-copy h1 { -webkit-text-stroke: 4px var(--ink); paint-order: stroke fill; text-shadow: 4px 4px var(--ink); }
+.brand-copy h1 em { display: inline-block; margin-top: 8px; transform: rotate(-3deg); -webkit-text-stroke: 0; text-shadow: none; box-shadow: var(--lift); }
+.login-card, .brand-logo, .submit-btn { border: var(--outline); border-radius: 8px; box-shadow: var(--lift); }
+.brand-logo { background: var(--pink); color: var(--ink); }
+.login-card { padding: clamp(18px, 4vw, 36px); background: white; box-shadow: 6px 6px var(--ink); }
+.input-wrap { border: var(--outline); border-radius: 6px; }
+.submit-btn { background: var(--yellow); color: var(--ink); font-weight: 800; }
+.submit-btn:hover:not(:disabled) { background: #fff9b5; box-shadow: 4px 4px var(--ink); }
+@media (max-width: 960px) {
+  .brand-panel { border-right: none; border-bottom: var(--outline); padding: 20px; }
+  .brand-copy { display: none; }
+  .input-wrap input { min-width: 0; font-size: 16px; }
+  .form-panel { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

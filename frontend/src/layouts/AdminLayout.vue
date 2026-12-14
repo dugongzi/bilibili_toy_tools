@@ -43,8 +43,8 @@ async function logout() {
 <template>
   <div class="admin-shell" :class="{ 'is-collapsed': collapsed }" @keydown.esc="mobileOpen = false; accountOpen = false">
     <button v-if="mobileOpen" class="sidebar-backdrop" aria-label="关闭导航" @click="mobileOpen = false"></button>
-    <aside class="sidebar" :class="{ 'mobile-open': mobileOpen }" aria-label="主导航">
-      <RouterLink :to="currentWorkspace.dashboard" class="brand" aria-label="BiliToy Tools 首页">
+    <aside class="sidebar" id="admin-navigation" :class="{ 'mobile-open': mobileOpen }" aria-label="主导航">
+      <RouterLink :to="currentWorkspace.dashboard" class="brand" @click="mobileOpen = false" aria-label="BiliToy Tools 首页">
         <span class="brand-mark">B<span>·</span></span>
         <span class="brand-text">BiliToy <b>Tools</b><small>创作者管理后台</small></span>
       </RouterLink>
@@ -56,7 +56,7 @@ async function logout() {
       <nav>
         <section v-for="group in groups" :key="group" class="nav-group">
           <p class="group-label">{{ group }}</p>
-          <RouterLink v-for="item in activeModules.filter((entry) => entry.group === group)" :key="item.path" :to="item.path" class="nav-item" :title="item.title">
+          <RouterLink v-for="item in activeModules.filter((entry) => entry.group === group)" :key="item.path" :to="item.path" class="nav-item" @click="mobileOpen = false" :title="item.title">
             <AppIcon :name="item.icon" /><span>{{ item.title }}</span>
           </RouterLink>
         </section>
@@ -69,7 +69,7 @@ async function logout() {
 
     <div class="workspace">
       <header class="topbar">
-        <button class="mobile-toggle icon-button" aria-label="打开导航" :aria-expanded="mobileOpen" @click="mobileOpen = !mobileOpen">☰</button>
+        <button aria-controls="admin-navigation" class="mobile-toggle icon-button" aria-label="打开导航" :aria-expanded="mobileOpen" @click="mobileOpen = !mobileOpen">☰</button>
         <div class="breadcrumb"><span>管理后台</span><span class="separator">/</span><strong>{{ title }}</strong></div>
         <div class="topbar-right">
           <span v-if="logoutError" class="demo-label" role="alert">{{ logoutError }}</span>
@@ -91,34 +91,34 @@ async function logout() {
 </template>
 
 <style scoped>
-.admin-shell { --accent: #f16b92; --muted: #9296a2; --border: #eceef2; --sidebar-width: 240px; min-height: 100vh; color: #242631; background: #f7f8fa; font-size: 14px; }
+.admin-shell { --accent: var(--pink); --muted: #9296a2; --border: #eceef2; --sidebar-width: 240px; min-height: 100vh; color: var(--ink); background: var(--paper); font-size: 14px; }
 .admin-shell.is-collapsed { --sidebar-width: 84px; }
 button, a { -webkit-tap-highlight-color: transparent; }
 button { cursor: pointer; }
 a { text-decoration: none; color: inherit; }
-.sidebar { position: fixed; inset: 0 auto 0 0; width: var(--sidebar-width); background: white; border-right: 1px solid var(--border); padding: 30px 18px 16px; display: flex; flex-direction: column; z-index: 40; transition: width .2s; }
+.sidebar { position: fixed; inset: 0 auto 0 0; width: var(--sidebar-width); background: white; border-right: var(--outline); padding: 30px 18px 16px; display: flex; flex-direction: column; z-index: 40; transition: width .2s; }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 8px; white-space: nowrap; }
-.brand-mark { display: grid; place-items: center; position: relative; width: 37px; height: 37px; flex: none; border-radius: 11px; color: white; background: #fb7299; font-size: 25px; font-weight: 800; }
+.brand-mark { display: grid; place-items: center; position: relative; width: 37px; height: 37px; flex: none; border-radius: 11px; background: var(--pink); color: var(--ink); border: var(--outline); box-shadow: var(--lift); transform: rotate(-5deg); font-size: 25px; font-weight: 800; }
 .brand-mark span { position: absolute; right: 5px; bottom: 0; }
 .brand-text { font-size: 19px; font-weight: 750; letter-spacing: -.6px; }
 .brand-text b { color: var(--accent); }
 .brand-text small { display: block; font-size: 10px; font-weight: 400; letter-spacing: 2px; color: #a0a3ad; margin-top: 2px; }
 .workspace-switch { margin-top: 25px; }
-.workspace-switch select { width: 100%; min-height: 38px; border: 1px solid #f3d9e3; border-radius: 8px; padding: 0 8px; color: #d65e84; background: #fff4f8; font: inherit; cursor: pointer; }
+.workspace-switch select { width: 100%; min-height: 38px; border: var(--outline); border-radius: 8px; padding: 0 8px; color: var(--ink); background: #ffe4ed; font: inherit; font-weight: 700; cursor: pointer; }
 .workspace-switch select:focus-visible { outline: 2px solid #ec668d; outline-offset: 3px; }
 .is-collapsed .workspace-switch select { padding: 0 2px; font-size: 10px; }
-nav { overflow-y: auto; flex: 1; margin-top: 20px; }
+nav { overflow-y: auto; padding: 0 5px 4px 0; flex: 1; margin-top: 20px; }
 .nav-group { margin-bottom: 19px; }
-.group-label { margin: 0 12px 9px; font-size: 10px; color: #a3a6b0; letter-spacing: 1px; }
-.nav-item { display: flex; align-items: center; gap: 12px; height: 43px; margin: 4px 0; border-radius: 8px; padding: 0 13px; color: #707582; white-space: nowrap; font-size: 13px; }
+.group-label { margin: 0 12px 9px; font-size: 10px; color: #61666d; letter-spacing: 1px; }
+.nav-item { display: flex; align-items: center; gap: 12px; height: 43px; margin: 4px 0; border-radius: 8px; padding: 0 13px; border: 2px solid transparent; color: #383838; font-weight: 600; white-space: nowrap; font-size: 13px; }
 .nav-item .app-icon { font-size: 19px; }
 .nav-item:hover { background: #f7f8fa; }
-.nav-item.router-link-active { color: #ec668d; background: #fff0f5; font-weight: 600; }
+.nav-item.router-link-active { color: var(--ink); background: var(--yellow); border-color: var(--ink); box-shadow: var(--lift); font-weight: 800; }
 .sidebar-bottom { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--border); padding: 17px 8px 0; font-size: 11px; color: #9a9eaa; white-space: nowrap; }
 .local-dot { width: 6px; height: 6px; border-radius: 50%; background: #f0b36c; flex: none; }
 .collapse-button { margin-left: auto; background: transparent; border: 0; color: #9296a2; font-size: 20px; }
 .workspace { margin-left: var(--sidebar-width); min-height: 100vh; display: flex; flex-direction: column; transition: margin-left .2s; }
-.topbar { height: 76px; padding: 0 36px; background: white; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+.topbar { height: 66px; padding: 0 36px; background: white; border-bottom: var(--outline); display: flex; align-items: center; justify-content: space-between; }
 .breadcrumb { display: flex; align-items: center; gap: 16px; font-size: 12px; color: #9a9eaa; }
 .breadcrumb strong { color: #484d5b; font-weight: 500; }
 .separator { color: #d3d6df; }
@@ -126,16 +126,16 @@ nav { overflow-y: auto; flex: 1; margin-top: 20px; }
 .demo-label { font-size: 10px; border: 1px solid #eee2d4; color: #b08b5a; border-radius: 4px; padding: 3px 8px; }
 .account-area { position: relative; }
 .account-button { background: none; border: 0; display: flex; align-items: center; gap: 10px; color: #666c79; font-size: 12px; }
-.account-avatar { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: #de6a8c; background: #fff0f5; font-weight: 650; }
+.account-avatar { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; border: var(--outline); color: var(--ink); background: var(--pink); font-weight: 650; }
 .chevron { color: #9b9fa9; }
 .menu-dismiss { position: fixed; inset: 0; border: 0; background: transparent; z-index: 45; cursor: default; }
-.account-menu { position: absolute; z-index: 46; right: 0; top: 47px; width: 270px; padding: 18px; background: white; box-shadow: 0 10px 45px #252b401a; border: 1px solid var(--border); border-radius: 12px; }
+.account-menu { position: absolute; z-index: 46; right: 0; top: 47px; width: 270px; padding: 18px; background: white; box-shadow: var(--lift); border: var(--outline); overflow-wrap: anywhere; border-radius: 12px; }
 .account-menu strong { font-size: 12px; }
 .account-menu p { margin: 8px 0 18px; color: #9498a3; font-size: 12px; overflow-wrap: anywhere; }
 .account-menu button { width: 100%; border: 0; border-top: 1px solid var(--border); padding: 14px 0 0; text-align: left; background: white; color: #e7688d; font-size: 12px; }
 .account-menu button span { float: right; }
 .page-content { padding: 34px 36px; flex: 1; min-width: 0; }
-.page-footer { display: flex; justify-content: space-between; padding: 10px 36px 24px; color: #b1b5bf; font-size: 10px; }
+.page-footer { display: flex; justify-content: space-between; padding: 10px 36px 24px; color: #555; font-size: 10px; }
 .mobile-toggle { display: none; }
 .is-collapsed .brand-text, .is-collapsed .group-label, .is-collapsed .nav-item span, .is-collapsed .sidebar-note, .is-collapsed .local-dot { display: none; }
 .is-collapsed .brand { padding: 0 5px; }
@@ -143,14 +143,14 @@ nav { overflow-y: auto; flex: 1; margin-top: 20px; }
 .is-collapsed .collapse-button { margin: auto; }
 .sidebar-backdrop { display: none; }
 @media (max-width: 1100px) { .topbar { padding: 0 24px; } .page-content { padding: 28px 24px; } }
-@media (max-width: 760px) {
+@media (max-width: 900px) {
   .admin-shell, .admin-shell.is-collapsed { --sidebar-width: 240px; }
-  .sidebar { transform: translateX(-100%); transition: transform .2s; }
-  .sidebar.mobile-open { transform: translateX(0); }
-  .workspace { margin-left: 0; }
+  .sidebar { visibility: hidden; transform: translateX(-100%); transition: transform .2s, visibility .2s; }
+  .sidebar.mobile-open { visibility: visible; transform: translateX(0); }
+  .workspace { margin-left: 0; transition: none; }
   .sidebar-backdrop { display: block; position: fixed; inset: 0; background: #151c3955; border: 0; z-index: 39; }
-  .mobile-toggle { display: block; border: 0; background: none; color: #747986; font-size: 20px; padding: 6px; margin-right: 12px; }
-  .topbar { height: 64px; padding: 0 16px; }
+  .mobile-toggle { display: grid; place-items: center; width: 42px; height: 42px; border: var(--outline); border-radius: 6px; background: var(--yellow); color: var(--ink); font-size: 20px; padding: 6px; margin-right: 12px; }
+  .topbar { position: sticky; top: 0; z-index: 20; height: 64px; padding: 0 16px; }
   .breadcrumb { margin-right: auto; gap: 10px; }
   .breadcrumb > span { display: none; }
   .topbar-right { gap: 10px; }
@@ -161,5 +161,9 @@ nav { overflow-y: auto; flex: 1; margin-top: 20px; }
   .is-collapsed .brand-text, .is-collapsed .group-label, .is-collapsed .nav-item span, .is-collapsed .sidebar-note, .is-collapsed .local-dot { display: revert; }
   .is-collapsed .nav-item { justify-content: flex-start; padding: 0 13px; }
   .collapse-button { display: none; }
+  .is-collapsed .workspace-switch select { font-size: 14px; padding: 0 8px; }
+  .sidebar { padding-block: 20px max(16px, env(safe-area-inset-bottom)); }
+
+  :global(body:has(.sidebar.mobile-open)) { overflow: hidden; }
 }
 </style>

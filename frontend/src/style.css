@@ -1,4 +1,11 @@
 :root {
+  --ink: #171717;
+  --pink: #ff6699;
+  --cyan: #00aeec;
+  --yellow: #ffef00;
+  --outline: 2px solid var(--ink);
+  --lift: 3px 3px var(--ink);
+  --paper: radial-gradient(#c6d4dc 1px, transparent 1px) 0 0 / 20px 20px #f5f8f9;
   --sans: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', Roboto,
     sans-serif;
   --mono: ui-monospace, Consolas, monospace;
@@ -32,4 +39,106 @@ body {
 button,
 input {
   font: inherit;
+}
+
+select, textarea { font: inherit; }
+:focus-visible { outline: 3px solid var(--cyan); outline-offset: 3px; }
+
+/* Shared surfaces across both workspaces */
+.admin-shell .page-content :is(.card, .panel, .batch-panel, .metric, .account-card, .module-panel,
+  .user-list, .terminal, .dialog, .task-modal, .confirm, .empty-state:not(.panel *)) {
+  min-width: 0;
+  border: var(--outline);
+  border-radius: 9px;
+  box-shadow: 4px 4px var(--ink);
+}
+
+.admin-shell .page-content > * > :is(header, .page-heading, .page-header):has(h1) {
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 18px 22px;
+  border: var(--outline);
+  border-radius: 9px;
+  background: radial-gradient(#17171718 1px, transparent 1.5px) 0 0 / 10px 10px,
+    linear-gradient(110deg, #d7f4ff 30%, #89ddfb);
+  box-shadow: 4px 4px var(--ink);
+}
+.admin-shell .page-content h1 {
+  color: var(--ink);
+  font-size: clamp(21px, 2vw, 28px);
+  font-weight: 900;
+  line-height: 1.3;
+  letter-spacing: -.5px;
+}
+.admin-shell .page-content :is(header, .page-header, .page-heading):has(h1) :is(p:not([role]), .eyebrow, .updated) {
+  color: #284557;
+}
+.admin-shell .page-content :is(.primary, .secondary, .primary-button, .secondary-button,
+  .refresh, .analytics-link, .batch-panel header button, .recommendations-page > header button, .categories-page > header button,
+  .dashboard > header button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 8px 14px;
+  border: var(--outline);
+  border-radius: 6px;
+  background: white;
+  color: var(--ink);
+  font-weight: 750;
+  box-shadow: var(--lift);
+  transition: transform .14s, box-shadow .14s;
+}
+.admin-shell .page-content :is(.primary, .primary-button, .refresh, .dashboard > header button,
+  .recommendations-page > header button:last-child, .categories-page > header button) {
+  background: var(--yellow);
+}
+.admin-shell .page-content :is(.primary, .secondary, .primary-button, .secondary-button,
+  .refresh, .analytics-link, header button):enabled:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+.admin-shell .page-content .metrics > :is(.card, .metric) { background: #fff9b5; }
+.admin-shell .page-content .metrics > :nth-child(4n+2) { background: #ffe4ed; }
+.admin-shell .page-content .metrics > :nth-child(4n+3) { background: #d9f5ff; }
+.admin-shell .page-content .metrics > :nth-child(4n+4) { background: #d9f9e9; }
+.admin-shell .page-content .metrics :is(.metric-label, small) { color: #454952; }
+.admin-shell .page-content .metrics :is(strong, .metric-number) {
+  color: var(--ink);
+  font-weight: 850;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.admin-shell .page-content th { color: #333; background: #edf6fa; font-weight: 700; }
+.admin-shell .page-content :is(.table-wrap, .table-scroll) { max-width: 100%; overflow-x: auto; }
+.admin-shell .page-content :is(input:not([type=checkbox],[type=radio]), select, textarea):focus-visible {
+  outline: 2px solid #007ca9;
+  outline-offset: 1px;
+}
+
+@media (max-width: 900px) {
+  html { scroll-padding-top: 80px; }
+  .admin-shell .page-content > *, .page-content > * > * { min-width: 0; }
+  .admin-shell .page-content :is(.dialog, .task-modal, .confirm) {
+    max-width: 100%;
+    max-height: calc(100dvh - 36px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .admin-shell .page-content :is(.dialog-actions, .form-actions, .actions, .toolbar, .filters) {
+    flex-wrap: wrap;
+  }
+  .admin-shell .page-content :is(.primary, .secondary, .primary-button, .secondary-button, .refresh, header button) {
+    min-height: 42px;
+  }
+  .admin-shell .page-content :is(input, select, textarea) { min-width: 0; max-width: 100%; }
+  .admin-shell .page-content :is(input, select, textarea):focus { font-size: 16px; }
+}
+@media (max-width: 600px) {
+  .admin-shell .page-content > * > :is(header, .page-heading, .page-header):has(h1) { padding: 15px; }
+  .admin-shell .page-content :is(.panel, .batch-panel, .module-panel, .account-card, .dialog) { padding: 14px; }
+  .admin-shell .page-content .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .admin-shell .page-content .metrics > :is(.card, .metric) { padding: 12px; }
+  .admin-shell .page-content .recommendations-page table { min-width: 620px; }
+  .admin-shell .page-content .categories-page .panel { overflow-x: auto; }
 }
