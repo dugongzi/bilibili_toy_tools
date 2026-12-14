@@ -186,6 +186,66 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get(path)
         self.assertEqual(response.json()['items'][0]['title'], 'First')
 
+    async def test_manual_creator_refresh_and_partial_video_profile(self):
+        creator = await self.create_creator('work', name='Manual', followers=123, signature='Keep')
+        path = f"/api/work/creators/{creator['id']}/refresh"
+        profile = bili_service.CreatorInput(uid=creator['uid'], name='Fresh', followers=456)
+        with patch.object(bili_service, 'read_creator', new=AsyncMock(return_value=profile)):
+            response = await self.client.post(path, json={'version': creator['version']})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['followers'], 456)
+        stale = await self.client.post(path, json={'version': creator['version']})
+        self.assertEqual(stale.status_code, 409)
+        creator = response.json()
+        bvid = 'BV' + uuid4().hex[:10]
+        data = {'bvid': bvid, 'pic': '', 'duration': 10,
+                'owner': {'mid': creator['uid'], 'name': 'Video author', 'face': ''},
+                'title': 'Video', 'stat': {'view': 1, 'like': 0}, 'pubdate': 1700000000}
+        with patch.object(bili_service, 'fetch_data', new=AsyncMock(return_value=data)), \
+                patch.object(bili_service, 'read_creator', new=AsyncMock(side_effect=HTTPException(503, 'limited'))):
+            response = await self.client.post('/api/work/videos/import-link', json={'input': bvid})
+        self.assertEqual(response.status_code, 200, response.text)
+        stored = (await self.client.get(f"/api/work/creators/{creator['id']}")).json()
+        self.assertEqual(stored['followers'], 456)
+        self.assertEqual(stored['name'], 'Fresh')
+
+    async def test_matrix_shared_tasks_and_restore(self):
+        creator = await self.create_creator('work')
+        a = await self.create_video(creator, 'work')
+        b = await self.create_video(creator, 'work')
+        async def configure(video, title):
+            response = await self.client.put(f"/api/work/videos/{video['id']}/tasks", json={
+                'version': video['version'], 'task_versions': {}, 'tasks': [
+                    {'kind': 'cloud_drive', 'title': title, 'links': []}]})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()['video']
+        a = await configure(a, 'Shared')
+        b = await configure(b, 'Original')
+        response = await self.client.post('/api/work/matrix-groups', json={
+            'name': 'Episode', 'source_video_id': a['id'],
+            'video_versions': {a['id']: a['version'], b['id']: b['version']}})
+        self.assertEqual(response.status_code, 200, response.text)
+        group = response.json()
+        async def read(video):
+            return (await self.client.get(f"/api/work/videos/{video['id']}/tasks")).json()['items']
+        self.assertEqual((await read(b))[0]['title'], 'Shared')
+        a = (await self.client.get(f"/api/work/videos/{a['id']}")).json()
+        tasks = await read(a)
+        response = await self.client.put(f"/api/work/videos/{a['id']}/tasks", json={
+            'version': a['version'], 'task_versions': {t['id']: t['version'] for t in tasks},
+            'tasks': [{'kind': 'cloud_drive', 'title': 'Updated', 'links': []}]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((await read(b))[0]['title'], 'Updated')
+        b = (await self.client.get(f"/api/work/videos/{b['id']}")).json()
+        response = await self.client.post('/api/work/matrix-groups/leave', json={
+            'version': 1, 'video_versions': {b['id']: b['version']}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((await read(b))[0]['title'], 'Original')
+        current = (await self.client.get('/api/work/matrix-groups')).json()[0]
+        response = await self.client.delete(f"/api/work/matrix-groups/{group['id']}?version={current['version']}")
+        self.assertEqual(response.status_code, 204, response.text)
+        self.assertEqual((await read(a))[0]['title'], 'Shared')
+
     async def test_work_video_auto_import(self):
         uid = str(uuid4().int)[:20]
         bvid = 'BV' + uuid4().hex[:10]
@@ -722,6 +782,11 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
 class BiliTransportTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await bili_service.close_bili_client()
+
+    async def test_owner_fallback_has_only_available_profile_fields(self):
+        owner = bili_service.creator_from_owner({'mid': '123', 'name': 'Author', 'face': ''})
+        self.assertNotIn('followers', owner.model_dump(exclude_unset=True))
+        self.assertEqual(owner.uid, '123')
 
     async def test_visitor_cache_and_cooldown(self):
         calls = []
