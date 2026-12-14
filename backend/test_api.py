@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from datetime import timedelta
 from pathlib import Path
@@ -185,6 +186,107 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 409, response.text)
         response = await self.client.get(path)
         self.assertEqual(response.json()['items'][0]['title'], 'First')
+
+    async def test_proxy_pool_admin_and_secret_redaction(self):
+        import tempfile
+        from pathlib import Path
+        from app.services import proxy_pool
+        with tempfile.TemporaryDirectory() as directory, patch.object(proxy_pool, 'key_path', return_value=Path(directory) / 'proxy.key'):
+            self.assertEqual((await self.client.get('/api/system/proxies')).status_code, 403)
+            payload = {'text': 'socks5://user:secret@127.0.0.1:1080\nsocks5://user:secret@127.0.0.1:1080\nsocks5://bad:secret@127.0.0.1:1081\nnot-a-proxy'}
+            async def measure(value):
+                return ('failed', None, '连接失败') if ':1081' in value else ('ok', 12, '')
+            with patch.object(proxy_pool, 'measure', new=AsyncMock(side_effect=measure)) as probe:
+                result = await self.admin_client.post('/api/system/proxies/import', json=payload)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual([x['status'] for x in result.json()['results']], ['imported', 'duplicate', 'failed', 'invalid'])
+            self.assertEqual(probe.await_count, 2)
+            self.assertNotIn('secret', result.text)
+            listed = await self.admin_client.get('/api/system/proxies')
+            self.assertNotIn('secret', listed.text)
+            row = listed.json()['items'][0]
+            self.assertEqual(len(listed.json()['items']), 1)
+            self.assertEqual(row['status'], 'ok')
+            self.assertEqual(row['latency_ms'], 12)
+            self.assertIsNotNone(row['checked_at'])
+            with patch.object(proxy_pool, 'check_one', new=AsyncMock(return_value={**row, 'status': 'ok', 'latency_ms': 12})):
+                self.assertEqual((await self.admin_client.post(f"/api/system/proxies/{row['id']}/check")).json()['latency_ms'], 12)
+            disabled = await self.admin_client.patch(f"/api/system/proxies/{row['id']}", json={'enabled': False})
+            self.assertFalse(disabled.json()['enabled'])
+            configured = await self.admin_client.put('/api/system/proxies/config', json={
+                'enabled': True, 'scheduled': True, 'interval_minutes': 10})
+            self.assertEqual(configured.status_code, 200, configured.text)
+            self.assertEqual((await self.admin_client.delete(f"/api/system/proxies/{row['id']}")).status_code, 204)
+
+    async def test_subscription_only_imports_new_proxies_after_successful_check(self):
+        import tempfile
+        from app.services import proxy_pool
+        good = 'socks5://127.0.0.1:12001'
+        bad = 'socks5://127.0.0.1:12002'
+        async def measure(value):
+            return ('ok', 25, '') if value == good else ('failed', None, '连接失败')
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(proxy_pool, 'key_path', return_value=Path(directory) / 'proxy.key'), \
+                patch.object(proxy_pool, 'SessionLocal', self.factory), \
+                patch.object(proxy_pool, 'fetch_subscription', new=AsyncMock(return_value={good: good, bad: bad})), \
+                patch.object(proxy_pool, 'measure', new=AsyncMock(side_effect=measure)) as probe:
+            created = await self.admin_client.post('/api/system/proxies/subscriptions', json={
+                'url': 'https://example.com/subscription?token=secret', 'interval_minutes': 60})
+            self.assertEqual(created.status_code, 201, created.text)
+            identity = created.json()['id']
+            response = await self.admin_client.post(f'/api/system/proxies/subscriptions/{identity}/refresh')
+            self.assertTrue(response.json()['ok'])
+            self.assertIn('1 条未通过测速', response.json()['message'])
+            listed = (await self.admin_client.get('/api/system/proxies')).json()['items']
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0]['status'], 'ok')
+            self.assertEqual(listed[0]['latency_ms'], 25)
+            self.assertEqual(probe.await_count, 2)
+            await self.admin_client.post(f'/api/system/proxies/subscriptions/{identity}/refresh')
+            self.assertEqual(probe.await_count, 4)
+            stream = await self.admin_client.post(f'/api/system/proxies/subscriptions/{identity}/refresh?stream=true')
+            self.assertEqual(stream.status_code, 200)
+            events = [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith('data: ')]
+            self.assertEqual(events[0]['stage'], 'fetch')
+            self.assertEqual(len([event for event in events if event.get('display')]), 2)
+            self.assertEqual(events[-1]['stage'], 'complete')
+            self.assertTrue(events[-1]['ok'])
+            self.assertNotIn('secret', stream.text)
+            with patch.object(proxy_pool, 'fetch_subscription', new=AsyncMock(
+                    side_effect=proxy_pool.SubscriptionFetchError('订阅服务器返回 HTTP 404'))):
+                failed = await self.admin_client.post(f'/api/system/proxies/subscriptions/{identity}/refresh')
+            self.assertFalse(failed.json()['ok'])
+            self.assertIn('HTTP 404', failed.json()['message'])
+            self.assertEqual(len((await self.admin_client.get('/api/system/proxies')).json()['items']), 1)
+            subscription = (await self.admin_client.get('/api/system/proxies/subscriptions')).json()['items'][0]
+            self.assertIn('HTTP 404', subscription['last_result'])
+            self.assertEqual((await self.admin_client.delete(f'/api/system/proxies/subscriptions/{identity}')).status_code, 204)
+
+    async def test_proxy_priority_tracks_actual_usage(self):
+        import tempfile
+        from app.services import proxy_pool
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(proxy_pool, 'key_path', return_value=Path(directory) / 'proxy.key'), \
+                patch.object(proxy_pool, 'SessionLocal', self.factory), \
+                patch.object(proxy_pool, 'measure', new=AsyncMock(return_value=('ok', 400, ''))):
+            response = await self.admin_client.post('/api/system/proxies/import', json={
+                'text': 'socks5://127.0.0.1:21001\nsocks5://127.0.0.1:21002'})
+            self.assertEqual(response.status_code, 200, response.text)
+            rows = (await self.admin_client.get('/api/system/proxies')).json()['items']
+            identities = {row['display']: row['id'] for row in rows}
+            fast = identities['socks5://127.0.0.1:21001']
+            slow = identities['socks5://127.0.0.1:21002']
+            await proxy_pool.record_usage(fast, 100, True)
+            await proxy_pool.record_usage(slow, 1000, True)
+            rows = (await self.admin_client.get('/api/system/proxies')).json()['items']
+            self.assertEqual([row['id'] for row in rows], [fast, slow])
+            self.assertEqual(rows[0]['usage_count'], 1)
+            await proxy_pool.record_usage(fast, 200, False)
+            rows = (await self.admin_client.get('/api/system/proxies')).json()['items']
+            self.assertEqual([row['id'] for row in rows], [slow, fast])
+            self.assertEqual(rows[1]['consecutive_failures'], 1)
+            for identity in (fast, slow):
+                await self.admin_client.delete(f'/api/system/proxies/{identity}')
 
     async def test_manual_creator_refresh_and_partial_video_profile(self):
         creator = await self.create_creator('work', name='Manual', followers=123, signature='Keep')
@@ -805,6 +907,136 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BiliTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.candidates_patch = patch.object(bili_service.proxy_pool, 'candidates', new=AsyncMock(return_value=[]))
+        self.route_patch = patch.object(bili_service.proxy_pool, 'record_route', new=AsyncMock())
+        self.usage_patch = patch.object(bili_service.proxy_pool, 'record_usage', new=AsyncMock())
+        self.candidates_patch.start()
+        self.route_patch.start()
+        self.usage_patch.start()
+        self.addCleanup(self.candidates_patch.stop)
+        self.addCleanup(self.route_patch.stop)
+        self.addCleanup(self.usage_patch.stop)
+
+    async def test_fast_proxy_returns_without_waiting_for_slow_proxy(self):
+        slow = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        fast = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def upstream(client, path, params):
+            if client is slow:
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            await started.wait()
+            return {'value': 'fast'}
+
+        with patch.object(bili_service.proxy_pool, 'candidates', new=AsyncMock(return_value=
+                bili_service.proxy_pool.ProxyCandidates([('slow', 'socks5://slow:1'), ('fast', 'socks5://fast:2')], enabled=True))), \
+                patch.object(bili_service.httpx, 'AsyncClient', side_effect=[slow, fast]), \
+                patch.object(bili_service, '_request_data', new=AsyncMock(side_effect=upstream)):
+            result = await asyncio.wait_for(bili_service.fetch_data('/x/web-interface/view', {'bvid': 'fast'}), timeout=1)
+        self.assertEqual(result, {'value': 'fast'})
+        self.assertTrue(cancelled.is_set())
+        self.assertNotIn('slow', bili_service._proxy_cooldowns)
+        bili_service.proxy_pool.record_usage.assert_awaited_once()
+        self.assertEqual(bili_service.proxy_pool.record_usage.await_args.args[0], 'fast')
+
+    async def test_different_data_requests_are_not_serialized_by_cache_lock(self):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        both_started = asyncio.Event()
+        started = 0
+        async def upstream(client, path, params):
+            nonlocal started
+            started += 1
+            if started == 2:
+                both_started.set()
+            await both_started.wait()
+            return {'value': params['bvid']}
+        with patch.object(bili_service.httpx, 'AsyncClient', return_value=client), \
+                patch.object(bili_service, '_request_data', new=AsyncMock(side_effect=upstream)):
+            results = await asyncio.wait_for(asyncio.gather(
+                bili_service.fetch_data('/x/web-interface/view', {'bvid': 'first'}),
+                bili_service.fetch_data('/x/web-interface/view', {'bvid': 'second'})), timeout=1)
+        self.assertEqual([item['value'] for item in results], ['first', 'second'])
+
+    async def test_timed_out_proxy_is_penalized_and_direct_fallback_is_used(self):
+        slow = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        direct = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        async def upstream(client, path, params):
+            if client is slow:
+                await asyncio.Event().wait()
+            return {'value': 'direct'}
+        with patch.object(bili_service.proxy_pool, 'candidates', new=AsyncMock(return_value=
+                bili_service.proxy_pool.ProxyCandidates([('slow', 'socks5://slow:1')], enabled=True))), \
+                patch.object(bili_service, '_PROXY_ATTEMPT_SECONDS', .01), \
+                patch.object(bili_service.httpx, 'AsyncClient', side_effect=[slow, direct]), \
+                patch.object(bili_service, '_request_data', new=AsyncMock(side_effect=upstream)):
+            self.assertEqual(await bili_service.fetch_data('/x/web-interface/view', {'bvid': 'timeout'}), {'value': 'direct'})
+        self.assertIn('slow', bili_service._proxy_cooldowns)
+        self.assertFalse(bili_service.proxy_pool.record_usage.await_args.args[2])
+
+    async def test_socks_protocol_failure_is_retried_on_the_same_proxy(self):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        with patch.object(bili_service.proxy_pool, 'candidates', new=AsyncMock(return_value=
+                bili_service.proxy_pool.ProxyCandidates([('proxy', 'socks5://proxy:1080')], enabled=True))), \
+                patch.object(bili_service.httpx, 'AsyncClient', return_value=client), \
+                patch.object(bili_service, '_request_data', new=AsyncMock(side_effect=[bili_service.SOCKSError('Malformed reply'), {'value': 9}])) as upstream, \
+                patch.object(bili_service.asyncio, 'sleep', new=AsyncMock()):
+            self.assertEqual(await bili_service.fetch_data('/x/web-interface/view', {'bvid': 'retry'}), {'value': 9})
+        self.assertEqual(upstream.await_count, 2)
+        self.assertEqual([call.args[2] for call in bili_service.proxy_pool.record_usage.await_args_list], [False, True])
+
+    async def test_direct_request_retries_transient_failure(self):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        with patch.object(bili_service.httpx, 'AsyncClient', return_value=client), \
+                patch.object(bili_service, '_request_data', new=AsyncMock(side_effect=[HTTPException(504, 'timeout'), {'value': 3}])) as upstream, \
+                patch.object(bili_service.asyncio, 'sleep', new=AsyncMock()):
+            result = await bili_service.fetch_data('/x/web-interface/view', {'bvid': 'direct-retry'})
+        self.assertEqual(result, {'value': 3})
+        self.assertEqual(upstream.await_count, 2)
+
+    async def test_all_failed_proxies_use_direct(self):
+        failed = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        direct = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        self.candidates_patch.stop()
+
+        async def upstream(client, path, params):
+            if client is failed:
+                raise HTTPException(504, 'timeout')
+            return {'value': 7}
+
+        with patch.object(bili_service.proxy_pool, 'candidates', new=AsyncMock(return_value=
+                bili_service.proxy_pool.ProxyCandidates([('failed', 'socks5://127.0.0.1:1080')], enabled=True))), \
+                patch.object(bili_service.httpx, 'AsyncClient', side_effect=[failed, direct]) as factory, \
+                patch.object(bili_service, '_request_data', new=AsyncMock(side_effect=upstream)):
+            self.assertEqual(await bili_service.fetch_data('/x/web-interface/view', {'bvid': 'b'}), {'value': 7})
+            self.assertFalse(factory.call_args_list[-1].kwargs['trust_env'])
+            bili_service.proxy_pool.record_route.assert_awaited_with('direct')
+        self.candidates_patch.start()
+
+    async def test_proxy_rotation_and_direct_fallback(self):
+        first = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        second = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        direct = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        self.candidates_patch.stop()
+        async def upstream(client, path, params):
+            if client is first:
+                raise HTTPException(503, 'limited')
+            if client is second:
+                return {'value': 2}
+            return {'value': 3}
+        with patch.object(bili_service.proxy_pool, 'candidates', new=AsyncMock(return_value=[
+            ('one', 'socks5://127.0.0.1:1080'), ('two', 'socks5://127.0.0.1:1081')])), \
+                patch.object(bili_service.httpx, 'AsyncClient', side_effect=[first, second, direct]), \
+                patch.object(bili_service, '_request_data', new=AsyncMock(side_effect=upstream)):
+            self.assertEqual(await bili_service.fetch_data('/x/web-interface/view', {'bvid': 'a'}), {'value': 2})
+            self.assertIn('one', bili_service._proxy_cooldowns)
+        self.candidates_patch.start()
+
     async def asyncTearDown(self):
         await bili_service.close_bili_client()
 

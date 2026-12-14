@@ -166,17 +166,29 @@ class CreatorRefresh(Input):
 
 
 class CreatorImport(Input):
-    uid: str = Field(pattern=r'^[0-9]{1,32}$')
+    uid: str = Field(min_length=1, max_length=2048)
 
     @field_validator('uid')
     @classmethod
     def normalize_uid(cls, value):
-        return CreatorInput.normalize_uid(value)
+        return value.strip()
 
 
 class VideoImport(Input):
     creator_id: UUID
     bvid: str = Field(pattern=r'^BV[a-zA-Z0-9]{10}$')
+
+
+class BenchmarkVideoBatchImport(Input):
+    inputs: list[str] = Field(min_length=1, max_length=100)
+
+    @field_validator('inputs')
+    @classmethod
+    def validate_inputs(cls, values):
+        cleaned = [value.strip() for value in values]
+        if any(not value or len(value) > 2048 for value in cleaned):
+            raise ValueError('每条视频链接或 BV 号必须有效。')
+        return list(dict.fromkeys(cleaned))
 
 
 class CreatorUpdate(Input):

@@ -20,7 +20,7 @@ from app.api.growth_routes import router as growth_router
 from app.auth import bootstrap_admin
 from app.config import settings
 from app.db import engine
-from app.services import bili_service, runtime_logs
+from app.services import bili_service, proxy_pool, runtime_logs
 
 
 def selector_loop_factory():
@@ -34,10 +34,12 @@ async def lifespan(app):
     except Exception as exc:
         runtime_logs.log_event(logging.ERROR, 'startup_failed', exc)
         raise
+    proxy_pool.start()
     runtime_logs.log_event(logging.INFO, 'startup')
     try:
         yield
     finally:
+        await proxy_pool.stop()
         await bili_service.close_bili_client()
         await engine.dispose()
         runtime_logs.log_event(logging.INFO, 'shutdown')
@@ -53,7 +55,8 @@ class HTTPLogMiddleware:
         request = Request(scope)
         started_at = perf_counter()
         skill_request = scope['path'].startswith('/s/')
-        detailed = False if skill_request else await run_in_threadpool(runtime_logs.details_enabled)
+        sensitive_request = scope['path'].startswith('/api/system/proxies')
+        detailed = False if skill_request or sensitive_request else await run_in_threadpool(runtime_logs.details_enabled)
         detail_token = runtime_logs.detailed_logging.set(detailed)
         transaction = runtime_logs.http_transaction(
             request.method, '/s/[REDACTED]' if skill_request else request.url,

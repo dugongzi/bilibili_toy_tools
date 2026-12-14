@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from anyio import CancelScope
+from pydantic import BaseModel, ConfigDict, Field
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, HTMLResponse, PlainTextResponse, StreamingResponse
@@ -19,11 +20,12 @@ from starlette.concurrency import run_in_threadpool
 
 from app.auth import Actor, Admin, COOKIE, DB, check_password, current_user, hash_password, token_hash
 from app.config import settings
+from app.models import ProxyConfig, ProxyEndpoint, ProxySubscription
 from app.models import MatrixGroup
 from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, QwenConfig, Session, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
 from app.schemas import MatrixCreate, MatrixMembers
 from app.schemas import CreatorRefresh
-from app.schemas import RuntimeLogConfigInput, DebugClaim, PublicClaim, DownloadClick, CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
+from app.schemas import RuntimeLogConfigInput, DebugClaim, PublicClaim, DownloadClick, BenchmarkVideoBatchImport, CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
 from app.services.public_images import thumbnail
 from app.services import bili_service, skill_service, resource_entry_service, runtime_logs, growth_service
 
@@ -144,6 +146,233 @@ async def runtime_log_entries(actor: Admin,
 async def clear_runtime_log_entries(actor: Admin):
     deleted_batches = await run_in_threadpool(runtime_logs.clear_logs)
     return {'deleted_batches': deleted_batches}
+
+
+class ProxyImportPayload(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    text: str = Field(min_length=1, max_length=200000)
+
+
+class ProxyConfigPayload(BaseModel):
+    enabled: bool
+    scheduled: bool
+    interval_minutes: int = Field(ge=5, le=1440, strict=True)
+
+
+class ProxyEnabledPayload(BaseModel):
+    enabled: bool
+
+
+@router.get('/api/system/proxies')
+async def list_proxies(actor: Admin, db: DB):
+    from app.services import proxy_pool
+    config = await proxy_pool.get_config(db)
+    rows = (await db.scalars(select(ProxyEndpoint).order_by(*proxy_pool.priority_order()))).all()
+    return {'config': proxy_pool.public_config(config),
+            'items': [proxy_pool.public_endpoint(row) for row in rows],
+            'routing': '代理池关闭，直连' if not config or not config.enabled else (
+                '最近一次走代理' if config.last_route == 'proxy' else
+                '最近一次直连' if config.last_route == 'direct' else '尚无拉取记录')}
+
+
+@router.put('/api/system/proxies/config')
+async def save_proxy_config(payload: ProxyConfigPayload, actor: Admin, db: DB):
+    from app.services import proxy_pool
+    await proxy_pool.lock(db)
+    config = await proxy_pool.get_config(db)
+    if not config:
+        config = ProxyConfig(id=1, last_route='')
+        db.add(config)
+    config.enabled, config.scheduled, config.interval_minutes = payload.enabled, payload.scheduled, payload.interval_minutes
+    config.next_check = None
+    await db.commit()
+    await bili_service.invalidate_proxy_clients()
+    return proxy_pool.public_config(config)
+
+
+@router.post('/api/system/proxies/import')
+async def import_proxies(payload: ProxyImportPayload, actor: Admin, db: DB):
+    from app.services import proxy_pool
+    lines = [(index, line.strip()) for index, line in enumerate(payload.text.splitlines(), 1) if line.strip()]
+    if len(lines) > 1000:
+        raise HTTPException(422, '每次最多导入 1000 条')
+    await proxy_pool.lock(db)
+    existing_count = (await db.scalar(select(func.count()).select_from(ProxyEndpoint))) + (await db.scalar(select(func.count()).select_from(ProxySubscription)))
+    if not proxy_pool.key_path().exists() and existing_count:
+        raise HTTPException(503, '代理密钥缺失，请恢复密钥备份')
+    encryptor = proxy_pool.cipher(create=True)
+    parsed = []
+    for index, line in lines:
+        try:
+            value, display = proxy_pool.parse_proxy(line)
+            parsed.append((index, value, display))
+        except ValueError:
+            parsed.append((index, None, None))
+    fingerprints = {value: proxy_pool.fingerprint(value) for _, value, _ in parsed if value is not None}
+    existing_fingerprints = set((await db.scalars(select(ProxyEndpoint.fingerprint).where(
+        ProxyEndpoint.fingerprint.in_(fingerprints.values())))).all())
+    await db.commit()
+    measurements = await proxy_pool.measure_many(value for value, fp in fingerprints.items()
+                                                  if fp not in existing_fingerprints)
+    await proxy_pool.lock(db)
+    results = []
+    for index, value, display in parsed:
+        if value is None:
+            results.append({'line': index, 'status': 'invalid', 'message': '格式无效'})
+            continue
+        fingerprint = fingerprints[value]
+        existing = await db.scalar(select(ProxyEndpoint).where(ProxyEndpoint.fingerprint == fingerprint))
+        if existing:
+            existing.manual = True
+            results.append({'line': index, 'status': 'duplicate', 'display': display})
+            continue
+        measurement = measurements.get(value)
+        if not measurement or measurement[0] != 'ok':
+            results.append({'line': index, 'status': 'failed', 'display': display,
+                            'message': measurement[2] if measurement else '代理已更改，请重新导入'})
+            continue
+        db.add(ProxyEndpoint(fingerprint=fingerprint, display=display,
+                             encrypted_url=encryptor.encrypt(value.encode()).decode(),
+                             enabled=True, status='ok', latency_ms=measurement[1], rank_latency_ms=measurement[1], checked_at=utcnow(), error=''))
+        await db.flush()
+        results.append({'line': index, 'status': 'imported', 'display': display})
+    await db.commit()
+    return {'results': results}
+
+
+class SubscriptionCreatePayload(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    url: str = Field(min_length=1, max_length=4096)
+    interval_minutes: int = Field(ge=5, le=10080, strict=True)
+
+
+class SubscriptionUpdatePayload(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    enabled: bool
+    interval_minutes: int = Field(ge=5, le=10080, strict=True)
+
+
+@router.get('/api/system/proxies/subscriptions')
+async def list_proxy_subscriptions(actor: Admin, db: DB):
+    from app.services import proxy_pool
+    rows = (await db.scalars(select(ProxySubscription).order_by(ProxySubscription.created_at.desc()))).all()
+    return {'items': [proxy_pool.public_subscription(row) for row in rows]}
+
+
+@router.post('/api/system/proxies/subscriptions', status_code=201)
+async def create_proxy_subscription(payload: SubscriptionCreatePayload, actor: Admin, db: DB):
+    from app.services import proxy_pool
+    try:
+        _, _, _, display = proxy_pool.parse_subscription_url(payload.url)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    await proxy_pool.lock(db)
+    existing_count = (await db.scalar(select(func.count()).select_from(ProxyEndpoint))) + (await db.scalar(select(func.count()).select_from(ProxySubscription)))
+    if not proxy_pool.key_path().exists() and existing_count:
+        raise HTTPException(503, '代理密钥缺失，请恢复密钥备份')
+    encryptor = proxy_pool.cipher(create=True)
+    fp = proxy_pool.fingerprint(payload.url)
+    if await db.scalar(select(ProxySubscription.id).where(ProxySubscription.url_fingerprint == fp)):
+        raise HTTPException(409, '该订阅已存在')
+    row = ProxySubscription(encrypted_url=encryptor.encrypt(payload.url.encode()).decode(),
+        url_fingerprint=fp, display=display, enabled=True, interval_minutes=payload.interval_minutes, last_result='等待更新')
+    db.add(row)
+    await db.commit()
+    return proxy_pool.public_subscription(row)
+
+
+@router.put('/api/system/proxies/subscriptions/{identity}')
+async def update_proxy_subscription(identity: UUID, payload: SubscriptionUpdatePayload, actor: Admin, db: DB):
+    from app.services import proxy_pool
+    await proxy_pool.lock(db)
+    row = await db.get(ProxySubscription, identity)
+    if not row:
+        raise HTTPException(404, '订阅不存在')
+    row.enabled, row.interval_minutes = payload.enabled, payload.interval_minutes
+    row.next_update = utcnow() + timedelta(minutes=payload.interval_minutes) if payload.enabled else None
+    row.lease_id = row.lease_until = None
+    await db.commit()
+    return proxy_pool.public_subscription(row)
+
+
+@router.delete('/api/system/proxies/subscriptions/{identity}', status_code=204)
+async def delete_proxy_subscription(identity: UUID, actor: Admin, db: DB):
+    from app.services import proxy_pool
+    await proxy_pool.lock(db)
+    row = await db.get(ProxySubscription, identity)
+    if not row:
+        raise HTTPException(404, '订阅不存在')
+    await db.delete(row)
+    await db.flush()
+    removed = await proxy_pool.cleanup_orphans(db)
+    await db.commit()
+    for endpoint_id in removed:
+        await bili_service.invalidate_proxy_client(str(endpoint_id))
+    return Response(status_code=204)
+
+
+@router.post('/api/system/proxies/subscriptions/{identity}/refresh')
+async def refresh_proxy_subscription(identity: UUID, actor: Admin, db: DB, stream: bool = False):
+    from app.services import proxy_pool
+    if stream:
+        if not await db.get(ProxySubscription, identity):
+            raise HTTPException(404, '订阅不存在')
+        await db.rollback()
+        queue = asyncio.Queue()
+        proxy_pool.start_subscription_refresh(identity, queue.put_nowait)
+
+        async def events():
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=10)
+                except asyncio.TimeoutError:
+                    yield ': keepalive\n\n'
+                    continue
+                yield f'data: {json.dumps(event, ensure_ascii=False)}\n\n'
+                if event.get('stage') == 'complete':
+                    break
+
+        return StreamingResponse(events(), media_type='text/event-stream',
+            headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+    result = await proxy_pool.refresh_subscription(identity)
+    if result is None:
+        raise HTTPException(404, '订阅不存在')
+    return result
+
+
+@router.patch('/api/system/proxies/{identity}')
+async def update_proxy(identity: UUID, payload: ProxyEnabledPayload, actor: Admin, db: DB):
+    from app.services import proxy_pool
+    await proxy_pool.lock(db)
+    row = await db.get(ProxyEndpoint, identity)
+    if not row:
+        raise HTTPException(404, '代理不存在')
+    row.enabled = payload.enabled
+    await db.commit()
+    await bili_service.invalidate_proxy_client(str(identity))
+    return proxy_pool.public_endpoint(row)
+
+
+@router.delete('/api/system/proxies/{identity}', status_code=204)
+async def delete_proxy(identity: UUID, actor: Admin, db: DB):
+    from app.services import proxy_pool
+    await proxy_pool.lock(db)
+    row = await db.get(ProxyEndpoint, identity)
+    if not row:
+        raise HTTPException(404, '代理不存在')
+    await db.delete(row)
+    await db.commit()
+    await bili_service.invalidate_proxy_client(str(identity))
+    return Response(status_code=204)
+
+
+@router.post('/api/system/proxies/{identity}/check')
+async def check_proxy(identity: UUID, actor: Admin):
+    from app.services import proxy_pool
+    result = await proxy_pool.check_one(identity)
+    if result is None:
+        raise HTTPException(404, '代理不存在或已更改')
+    return result
 
 
 @router.get('/api/system/runtime-logs/config')
@@ -273,6 +502,8 @@ async def create_creator(space: Space, payload: CreatorInput, actor: Actor, db: 
 
 @router.post('/api/{space}/creators/import')
 async def import_creator(space: Space, payload: CreatorImport, actor: Actor, db: DB):
+    if payload.uid.startswith(('http://', 'https://')):
+        payload.uid = await bili_service.resolve_creator_uid(payload.uid)
     model = WorkCreator if space == 'work' else BenchmarkCreator
     statement = select(model).where(model.uid == payload.uid)
     if space == 'work':
@@ -668,6 +899,34 @@ async def import_video(space: Space, payload: VideoImport, actor: Actor, db: DB)
         return encode(existing)
     video = await bili_service.read_video(payload.bvid, creator.id, creator.uid)
     return await create_video(space, video, actor, db)
+
+
+@router.post('/api/benchmark/videos/import-batch')
+async def import_benchmark_videos_batch(payload: BenchmarkVideoBatchImport, actor: Actor, db: DB):
+    results = []
+    for value in payload.inputs:
+        try:
+            profile, video = await bili_service.read_video_with_creator(value)
+            creator = await db.scalar(select(BenchmarkCreator).where(BenchmarkCreator.uid == profile.uid))
+            if creator is None:
+                created = await create_creator('benchmark', profile, actor, db)
+                creator = await db.scalar(select(BenchmarkCreator).where(BenchmarkCreator.uid == created['uid']))
+            video.creator_id = creator.id
+            existing = await db.scalar(select(BenchmarkVideo).where(BenchmarkVideo.bvid == video.bvid))
+            if existing:
+                if existing.creator_id != creator.id:
+                    raise HTTPException(409, '该视频已关联其他 UP 主。')
+                results.append({'input': value, 'bvid': video.bvid, 'status': 'exists'})
+                continue
+            await create_video('benchmark', video, actor, db)
+            results.append({'input': value, 'bvid': video.bvid, 'status': 'imported', 'creator_uid': profile.uid, 'creator_name': profile.name})
+        except HTTPException as exc:
+            results.append({'input': value, 'status': 'failed', 'error': exc.detail})
+        except Exception:
+            await db.rollback()
+            logging.getLogger(__name__).exception('批量导入对标视频失败 input=%s', value)
+            results.append({'input': value, 'status': 'failed', 'error': '导入失败，请检查链接后重试。'})
+    return {'results': results}
 
 
 @router.post('/api/work/videos/preview')

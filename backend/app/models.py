@@ -32,6 +32,62 @@ class User(Identity, Base):
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
+class ProxyConfig(Base):
+    __tablename__ = 'proxy_config'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    scheduled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    interval_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    next_check: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_recovery: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_route: Mapped[str] = mapped_column(String(20), default='', server_default='', nullable=False)
+    last_route_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint('id = 1'), CheckConstraint('interval_minutes >= 5 AND interval_minutes <= 1440'))
+
+
+class ProxyEndpoint(Identity, Base):
+    __tablename__ = 'proxy_endpoints'
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    manual: Mapped[bool] = mapped_column(Boolean, default=True, server_default='true', nullable=False)
+    encrypted_url: Mapped[str] = mapped_column(Text, nullable=False)
+    display: Mapped[str] = mapped_column(String(512), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default='unknown', nullable=False)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str] = mapped_column(Text, default='', nullable=False)
+    rank_latency_ms: Mapped[int | None] = mapped_column(Integer)
+    usage_count: Mapped[int] = mapped_column(Integer, default=0, server_default='0', nullable=False)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, server_default='0', nullable=False)
+    last_request_ms: Mapped[int | None] = mapped_column(Integer)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ProxySubscription(Identity, Base):
+    __tablename__ = 'proxy_subscriptions'
+    encrypted_url: Mapped[str] = mapped_column(Text, nullable=False)
+    url_fingerprint: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    display: Mapped[str] = mapped_column(String(512), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    interval_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    next_update: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_update: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_result: Mapped[str] = mapped_column(String(200), default='', nullable=False)
+    lease_id: Mapped[uuid.UUID | None] = mapped_column()
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    progress_total: Mapped[int] = mapped_column(Integer, default=0, server_default='0', nullable=False)
+    progress_done: Mapped[int] = mapped_column(Integer, default=0, server_default='0', nullable=False)
+    progress_failed: Mapped[int] = mapped_column(Integer, default=0, server_default='0', nullable=False)
+    __table_args__ = (CheckConstraint('interval_minutes >= 5 AND interval_minutes <= 10080'),)
+
+
+proxy_subscription_endpoints = Table(
+    'proxy_subscription_endpoints', Base.metadata,
+    Column('subscription_id', ForeignKey('proxy_subscriptions.id', ondelete='CASCADE'), primary_key=True),
+    Column('endpoint_id', ForeignKey('proxy_endpoints.id', ondelete='CASCADE'), primary_key=True),
+)
+
+
 class QwenConfig(Versioned, Base):
     __tablename__ = 'qwen_configs'
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)

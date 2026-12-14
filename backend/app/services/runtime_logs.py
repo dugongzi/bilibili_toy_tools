@@ -228,6 +228,7 @@ def log_skill_failure(request, status, reason, correlation, exc=None):
 
 
 def redact_identity(text):
+    text = re.sub(r'(?i)(socks5h?://)[^\s/@]+@', r'\1[REDACTED]@', text)
     return re.sub(r'(?i)([\"\'](?:toy_open_id|toyOpenId)[\"\']\s*:\s*)[\"\'](?:\\.|[^\"\'\\])*[\"\']', r'\1"[REDACTED]"', text)
 
 
@@ -289,6 +290,8 @@ def log_http(transaction, started_at, exc=None, source='app.runtime'):
 
 def exception_details(exc, detailed=None):
     context = request_context.get()
+    if context and context[0].url.path.startswith('/api/system/proxies'):
+        return f'{type(exc).__name__}: proxy request details omitted'
     if context and context[0].url.path.startswith('/api/public/videos/') and context[0].url.path.endswith('/claim'):
         return f'{type(exc).__name__}: identity-bearing request details omitted'
     if not (details_enabled() if detailed is None else detailed):
