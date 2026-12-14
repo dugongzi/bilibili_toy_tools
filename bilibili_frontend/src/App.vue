@@ -339,6 +339,12 @@ function resetLibrary() {
   resources.value = []
   void loadLibrary()
 }
+function restoreOriginal(event: Event) {
+  const image = event.currentTarget as HTMLImageElement
+  const original = image.src.replace(/@(?:128w_128h|480w_270h)_1c_75q\.webp$/, '')
+  if (original !== image.src) image.src = original
+}
+
 onBeforeUnmount(() => { ++libraryRequest })
 async function loadLibrary() {
   const version = ++libraryRequest
@@ -849,7 +855,7 @@ onBeforeUnmount(() => {
   <header class="site-header">
     <div class="header-inner">
       <a v-if="creator" class="creator-profile" href="#library" :aria-label="`${creator.name}的资源库`"><img
-          v-if="creator.avatar_url" class="profile-avatar" :src="creator.avatar_url" referrerpolicy="no-referrer"
+          v-if="creator.avatar_url" class="profile-avatar" @error="restoreOriginal" decoding="async" :src="creator.avatar_url" referrerpolicy="no-referrer"
           :alt="`${creator.name}的头像`"/><span class="profile-details"><strong>{{ creator.name }}<span
           class="up-badge">UP 主</span></strong><small>{{ creator.signature }}</small></span></a>
       <span v-else class="creator-profile">作者资源库</span>
@@ -991,7 +997,7 @@ onBeforeUnmount(() => {
                    tabindex="0" :aria-label="`观看视频：${item.title}`" @click="goBilibili('video', item.bvid)"
                    @keydown.enter.self.prevent="goBilibili('video', item.bvid)">
             <button class="cover-button" :aria-label="`观看视频：${item.title}`"
-                    @click.stop="goBilibili('video', item.bvid)"><img v-if="item.cover_url" :src="item.cover_url"
+                    @click.stop="goBilibili('video', item.bvid)"><img v-if="item.cover_url" @error="restoreOriginal" decoding="async" :src="item.cover_url"
                                                                       referrerpolicy="no-referrer"
                                                                       :alt="`${item.title}封面`" loading="lazy"/><span
                 v-if="item.categories.length" class="cover-tag">{{ item.categories.join(' / ') }}</span><span
@@ -1046,7 +1052,7 @@ onBeforeUnmount(() => {
         </nav>
       </template>
     </section>
-    <section v-if="creator" class="creator-strip"><img v-if="creator.avatar_url" class="creator-avatar"
+    <section v-if="creator" class="creator-strip"><img v-if="creator.avatar_url" class="creator-avatar" @error="restoreOriginal" decoding="async"
                                                        :src="creator.avatar_url" referrerpolicy="no-referrer"
                                                        :alt="`${creator.name}的头像`"/>
       <div><h2>关注 {{ creator.name }}，不错过下一份好资源。</h2>
@@ -1097,7 +1103,7 @@ onBeforeUnmount(() => {
             <use href="#i-close"/>
           </svg>
         </button>
-        <div class="modal-head"><span class="modal-cover"><img v-if="selected.cover_url" :src="selected.cover_url"
+        <div class="modal-head"><span class="modal-cover"><img v-if="selected.cover_url" @error="restoreOriginal" decoding="async" :src="selected.cover_url"
                                                                referrerpolicy="no-referrer"
                                                                :alt="`${selected.title}封面`"/></span>
           <div><h2 id="modal-title">{{ selected.title }}</h2>

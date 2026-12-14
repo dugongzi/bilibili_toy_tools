@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from app.auth import Actor, DB
 from app.models import AnalyticsEvent, RecommendationScheme, WorkCreator, WorkVideo
 from app.schemas import BatchImport, BatchPreview, PublicEvent, RecommendationInput, RecommendationUpdate, VideoLinkImport
+from app.services.public_images import thumbnail
 from app.services import bili_service, growth_service as growth, resource_entry_service
 
 router = APIRouter()
@@ -66,7 +67,7 @@ async def ranking(entry: str, db: DB, days: Days = 7):
     videos = await growth.resource_videos(db, creator)
     counts = await growth.claim_counts(db, videos, days)
     return {'items': [{'video_id': str(v.id), 'bvid': v.bvid, 'title': v.title,
-                       'claims': counts.get(v.id, 0), 'cover_url': v.cover_url}
+                       'claims': counts.get(v.id, 0), 'cover_url': thumbnail(v.cover_url)}
                       for v in sorted(videos, key=lambda v: (-counts.get(v.id, 0), str(v.id)))]}
 
 

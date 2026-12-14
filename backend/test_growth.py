@@ -29,6 +29,15 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return creator, video
 
+    def test_public_thumbnails(self):
+        from app.services.public_images import thumbnail
+
+        image = 'http://i0.hdslb.com/bfs/archive/example.jpg'
+        self.assertEqual(thumbnail(image), 'https://i0.hdslb.com/bfs/archive/example.jpg@480w_270h_1c_75q.webp')
+        self.assertIn('@128w_128h', thumbnail(image, avatar=True))
+        self.assertEqual(thumbnail(image + '?signed=1'), image + '?signed=1')
+        self.assertEqual(thumbnail(thumbnail(image)), thumbnail(image))
+
     async def test_events_claims_and_isolation(self):
         creator, video = await self.resource()
         path = f'/api/public/videos/{video["id"]}'

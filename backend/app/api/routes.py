@@ -21,6 +21,7 @@ from app.auth import Actor, Admin, COOKIE, DB, check_password, current_user, has
 from app.config import settings
 from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, QwenConfig, Session, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
 from app.schemas import RuntimeLogConfigInput, DebugClaim, PublicClaim, DownloadClick, CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
+from app.services.public_images import thumbnail
 from app.services import bili_service, skill_service, resource_entry_service, runtime_logs, growth_service
 
 router = APIRouter()
@@ -376,7 +377,7 @@ async def write_synced_videos(space, identity, version, request, db, videos):
 
 def public_resource(video):
     return {'id': str(video.id), 'bvid': video.bvid, 'title': video.title,
-            'description': video.description, 'cover_url': video.cover_url,
+            'description': video.description, 'cover_url': thumbnail(video.cover_url),
             'published_at': video.published_at, 'views': video.views,
             'duration': video.duration, 'categories': [category.name for category in video.categories]}
 
@@ -403,7 +404,7 @@ async def public_creator_data(creator, db, page=1, page_size=6, search='', categ
         .offset((page - 1) * page_size).limit(page_size))).all()
     promo, _ = await read_qwen_config(db, creator.user_id)
     return {'promo': promo, 'creator': {'uid': creator.uid, 'name': creator.name,
-            'avatar_url': creator.avatar_url, 'signature': creator.signature},
+            'avatar_url': thumbnail(creator.avatar_url, avatar=True), 'signature': creator.signature},
             'videos': [public_resource(video) for video in rows],
             'page': page, 'page_size': page_size, 'total': total,
             'all_total': all_total, 'categories': categories}
