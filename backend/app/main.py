@@ -2,11 +2,13 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from starlette.exceptions import HTTPException
@@ -151,6 +153,20 @@ class LoggedFastAPI(FastAPI):
 app = LoggedFastAPI(title=settings.app_name, debug=False, lifespan=lifespan)
 app.include_router(growth_router)
 app.include_router(router)
+
+
+class AdminFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        if path.split('/', 1)[0] in {'api', 's', 'health'}:
+            raise HTTPException(404)
+        if not Path(path).suffix and not path.startswith('assets/'):
+            path = 'index.html'
+        return await super().get_response(path, scope)
+
+
+admin_dist = Path(__file__).resolve().parent.parent / 'admin_dist'
+if admin_dist.is_dir():
+    app.mount('/', AdminFiles(directory=admin_dist), name='admin')
 
 
 def error(request, status, code, message):

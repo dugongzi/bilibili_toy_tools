@@ -1,0 +1,40 @@
+# 1Panel 编排环境变量中填写 POSTGRES_PASSWORD、ADMIN_EMAIL、ADMIN_PASSWORD
+# 使用域名时设置 ADMIN_ORIGIN=https://admin.example.com（末尾不带斜杠）
+services:
+  api:
+    image: ${BTT_IMAGE:-ghcr.io/dugongzi/bilibili_toy_tools:latest}
+    command: ["sh", "-ec", "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    environment:
+      DB_HOST: db
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请填写数据库密码}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?请填写管理员邮箱}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请填写管理员密码}
+      ALLOWED_ORIGINS: '["${ADMIN_ORIGIN:-http://127.0.0.1:8000}", "http://localhost:8000"]'
+      RUNTIME_LOG_DIR: /app/logs/runtime
+    volumes:
+      - runtime_logs:/app/logs
+    ports:
+      - "${BTT_BIND:-127.0.0.1:8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: btt
+      POSTGRES_DB: btt
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请填写数据库密码}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U btt -d btt"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  runtime_logs:
