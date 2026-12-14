@@ -36,7 +36,7 @@ test('debug 仍发送浏览、打开、下载和复制埋点', async () => {
   const source = app.slice(app.indexOf('function track(event:'), app.indexOf('const rankingOpen'))
   const body = source.slice(source.indexOf('  if ('), source.lastIndexOf('}'))
   let count = 0
-  const track = new Function('fetch', 'localPreview', 'eventPayload', 'anonymousContext', `return function(event, videoId, recommendation, context = anonymousContext()) {${body}}`)(async () => { count++ }, true, () => ({}), () => ({}))
+  const track = new Function('apiFetch', 'localPreview', 'eventPayload', 'anonymousContext', `return function(event, videoId, recommendation, context = anonymousContext()) {${body}}`)(async () => { count++ }, true, () => ({}), () => ({}))
   for (const event of ['page_view', 'claim_open', 'download_click', 'prompt_copy']) await track(event, 'video')
   assert.equal(count, 4)
 })

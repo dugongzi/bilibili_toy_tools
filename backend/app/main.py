@@ -6,6 +6,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from starlette.exceptions import HTTPException
@@ -162,6 +163,11 @@ def error(request, status, code, message):
 class RequestContextMiddleware:
     def __init__(self, app):
         self.app = app
+        self.public_app = CORSMiddleware(
+            app, allow_origins=['*'],
+            allow_methods=['GET', 'POST'], allow_headers=['Content-Type', 'X-Requested-With'],
+            allow_credentials=False,
+        )
 
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http':
@@ -179,13 +185,17 @@ class RequestContextMiddleware:
                     headers['Cache-Control'] = 'no-store'
             await send(message)
 
+        public = request.url.path.startswith('/api/public/')
+        handler = self.public_app if public else self.app
         if request.method not in ('GET', 'HEAD', 'OPTIONS') and request.url.path.startswith('/api/'):
             origin = request.headers.get('origin')
-            if (origin and origin not in settings.allowed_origins) or request.headers.get('sec-fetch-site') == 'cross-site':
+            public_post = public and request.method == 'POST'
+            if not public_post and ((origin and origin not in settings.allowed_origins)
+                                    or request.headers.get('sec-fetch-site') == 'cross-site'):
                 return await error(request, 403, 'origin_forbidden', '请求来源未获允许')(scope, receive, send_headers)
             if request.headers.get('x-requested-with') != 'BilibiliToyTools':
                 return await error(request, 403, 'csrf_rejected', '缺少请求校验头')(scope, receive, send_headers)
-        await self.app(scope, receive, send_headers)
+        await handler(scope, receive, send_headers)
 
 
 app.add_middleware(RequestContextMiddleware)

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --port 5174",
     "build": "vue-tsc -b && vite build",
+    "build:zip": "vue-tsc -b && node scripts/build-zip.mjs",
     "preview": "vite preview",
     "test": "node --test src/*.test.mjs",
     "typecheck": "vue-tsc -b"

@@ -18,7 +18,7 @@ async function initialize({search = '?entry=Abcdef012345_-XY', videos = [first, 
     if (fail) throw new Error('Network unavailable')
     return {status, ok: status === 200, json: async () => ({creator: {uid: 1, avatar_url: ''}, videos, from_bvid: fromBvid})}
   }
-  new Function('onMounted', 'window', 'fetch', 'creator', 'resources', 'promo', 'fromBvid', 'status', 'track', 'openModal', 'localPreview', 'ensureSdk', 'resourceTotal', 'allResourceTotal', 'resourceCategories', 'currentPage', compiled)(
+  new Function('onMounted', 'window', 'apiFetch', 'creator', 'resources', 'promo', 'fromBvid', 'status', 'track', 'openModal', 'localPreview', 'ensureSdk', 'resourceTotal', 'allResourceTotal', 'resourceCategories', 'currentPage', compiled)(
     callback => {mounted = callback}, {location: {search}}, fetch,
     state.creator, state.resources, state.promo, state.fromBvid, state.status,
     (...args) => events.push(args), resource => opened.push(resource), localPreview,

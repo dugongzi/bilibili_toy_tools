@@ -7,7 +7,7 @@ test('公开埋点携带后端要求的 CSRF 校验头', async () => {
   const source = app.slice(app.indexOf('function track(event:'), app.indexOf('const rankingOpen'))
   const body = source.slice(source.indexOf('  if ('), source.lastIndexOf('}'))
   const requests = []
-  const track = new Function('fetch', 'localPreview', 'eventPayload', 'anonymousContext', `return function(event, videoId, recommendation, context = anonymousContext()) {${body}}`)(
+  const track = new Function('apiFetch', 'localPreview', 'eventPayload', 'anonymousContext', `return function(event, videoId, recommendation, context = anonymousContext()) {${body}}`)(
     async (...args) => { requests.push(args) }, false, eventPayload,
     () => ({visitor_id: 'visitor', event_id: 'event', device: 'pc'}),
   )

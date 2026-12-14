@@ -11,6 +11,7 @@ import {
   clickedRecommendation
 } from './growth.mjs'
 import qwenworkLogo from './assets/qwenwork-logo.png'
+import {apiFetch} from './api'
 import {formatDateTime} from './date-time.mjs'
 
 type Resource = {
@@ -139,7 +140,7 @@ function track(event: string, videoId: string, recommendation?: {
   recommendation_token?: string
 }, context = anonymousContext()) {
   if (!videoId) return
-  return fetch(`/api/public/videos/${encodeURIComponent(videoId)}/events`, {
+  return apiFetch(`/api/public/videos/${encodeURIComponent(videoId)}/events`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'X-Requested-With': 'BilibiliToyTools'},
     keepalive: true,
@@ -174,7 +175,7 @@ async function loadRanking() {
   const version = ++rankingVersion
   rankingStatus.value = '正在加载排行榜…'
   try {
-    const response = await fetch(`/api/public/entry/${encodeURIComponent(entryId)}/ranking?days=${rankingDays.value}`, {signal: AbortSignal.timeout(15000)})
+    const response = await apiFetch(`/api/public/entry/${encodeURIComponent(entryId)}/ranking?days=${rankingDays.value}`, {signal: AbortSignal.timeout(15000)})
     if (!response.ok) throw new Error()
     const data = await response.json() as { items: RankingItem[] }
     if (version !== rankingVersion) return
@@ -193,7 +194,7 @@ async function openRanked(item: RankingItem) {
   let resource = resources.value.find(resource => resource.id === item.video_id)
   if (!resource) {
     try {
-      const response = await fetch(`/api/public/entry?${new URLSearchParams({entry: entryId, video_id: item.video_id})}`, {signal: AbortSignal.timeout(15000)})
+      const response = await apiFetch(`/api/public/entry?${new URLSearchParams({entry: entryId, video_id: item.video_id})}`, {signal: AbortSignal.timeout(15000)})
       if (!response.ok) throw new Error()
       resource = ((await response.json()) as PublicData).source_video || undefined
     } catch { rankingStatus.value = '该资源暂时无法打开，请重试。'; return }
@@ -260,7 +261,7 @@ async function loadRecommendations(placement: Placement, exclude = '', refresh =
   try {
     const query = new URLSearchParams({placement})
     if (exclude) query.set('exclude_video_id', exclude)
-    const response = await fetch(`/api/public/entry/${encodeURIComponent(entryId)}/recommendations?${query}`, {signal: AbortSignal.timeout(15000)})
+    const response = await apiFetch(`/api/public/entry/${encodeURIComponent(entryId)}/recommendations?${query}`, {signal: AbortSignal.timeout(15000)})
     if (!response.ok) throw new Error()
     recommendationBatches.value[key] = await response.json() as RecommendationBatch
   } catch {
@@ -340,7 +341,7 @@ async function loadLibrary() {
   const query = new URLSearchParams({entry: entryId, page: String(currentPage.value), page_size: String(pageSize), search: submittedSearch.value})
   if (category.value !== '全部资源') query.set('category', category.value)
   try {
-    const response = await fetch(`/api/public/entry?${query}`, {signal: AbortSignal.timeout(15000)})
+    const response = await apiFetch(`/api/public/entry?${query}`, {signal: AbortSignal.timeout(15000)})
     if (!response.ok) throw new Error()
     const data = await response.json() as PublicData
     if (version !== libraryRequest) return
@@ -375,7 +376,7 @@ onMounted(async () => {
     return
   }
   try {
-    const response = await fetch(`/api/public/entry?entry=${encodeURIComponent(entry)}`)
+    const response = await apiFetch(`/api/public/entry?entry=${encodeURIComponent(entry)}`)
     if ([400, 422].includes(response.status)) {
       status.value = '资源链接无效或已失效，请重新获取。';
       return
@@ -565,7 +566,7 @@ async function checkEligibility(bvid: string, uid: string) {
 }
 
 async function previewRequest<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
     method: 'POST',
     credentials: 'same-origin',
     signal: AbortSignal.timeout(15000),

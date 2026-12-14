@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200" viewBox="0 0 1600 1200">
+  <title>UP 资源广场 · 工具、源码、提示词</title>
+  <defs>
+    <pattern id="dots" width="30" height="30" patternUnits="userSpaceOnUse">
+      <circle cx="6" cy="6" r="3" fill="#bdd8e3"/>
+    </pattern>
+    <pattern id="print" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="3" fill="#db3979"/>
+    </pattern>
+    <path id="spark" d="M0-66Q6-8 56 0Q6 7 0 66Q-6 7-56 0Q-6-8 0-66Z"/>
+    <g id="burst" stroke="#171717" stroke-width="15" stroke-linecap="round">
+      <path d="M0 0l-65-49M23-31L-6-111M-17 38l-82-4"/>
+    </g>
+  </defs>
+  <rect width="1600" height="1200" fill="#f5fbff"/>
+  <rect width="1600" height="1200" fill="url(#dots)"/>
+  <g stroke="#171717" stroke-width="12" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M-20 1030L1620 885V1240H-20Z" fill="#54d7ff"/>
+    <g transform="rotate(-4 800 200)">
+      <rect x="152" y="108" width="1304" height="232" rx="32" fill="#171717"/>
+      <rect x="134" y="87" width="1304" height="232" rx="32" fill="#fff"/>
+      <path d="M166 87H546L494 319H166Q134 319 134 287V119Q134 87 166 87Z" fill="#ff6699"/>
+      <text x="184" y="272" font-family="Arial Black,Arial,sans-serif" font-size="196" font-weight="900" font-style="italic" letter-spacing="-10" fill="#ffef00" paint-order="stroke" stroke-width="18">UP</text>
+      <text x="585" y="266" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-weight="900" font-size="176" letter-spacing="18" stroke-width="6" fill="#171717">资源广场</text>
+    </g>
+    <use href="#spark" transform="translate(1480 368)" fill="#ffef00" stroke-width="9"/>
+    <use href="#spark" transform="translate(121 470) scale(.65)" fill="#ff6699" stroke-width="10"/>
+    <use href="#burst" transform="translate(277 628)"/>
+    <use href="#burst" transform="translate(1354 638) scale(-1 1)"/>
+    <g transform="rotate(3 800 770)">
+      <path d="M365 790V584Q365 542 408 542H663L746 605H1196Q1246 605 1246 655V790Z" fill="#e94789"/>
+      <g transform="rotate(-19 610 705)">
+        <rect x="371" y="447" width="387" height="372" rx="28" fill="#fff"/>
+        <path d="M371 512V475Q371 447 399 447H730Q758 447 758 475V512Z" fill="#54d7ff"/>
+        <path d="M408 480h2m33 0h2m33 0h2" stroke-width="17"/>
+        <path d="M502 574l-59 50 59 50m121-100 59 50-59 50m-38-114-45 128" fill="none" stroke-width="23"/>
+      </g>
+      <g transform="rotate(15 1040 690)">
+        <path d="M891 423H1161L1256 519V838H861V453Q861 423 891 423Z" fill="#ffef00"/>
+        <path d="M1161 423V519H1256" fill="#fff"/>
+        <path d="M940 531H1078M940 592H1180M940 653H1149" stroke-width="21"/>
+      </g>
+      <g transform="rotate(-6 810 565)">
+        <rect x="612" y="390" width="420" height="326" rx="38" fill="#fff"/>
+        <rect x="643" y="420" width="358" height="248" rx="22" fill="#54d7ff" stroke-width="9"/>
+        <path d="M780 457L889 516 780 575Z" fill="#fff" stroke-width="14"/>
+      </g>
+      <path d="M349 721Q340 676 390 676H1260Q1306 676 1299 721L1253 989Q1246 1036 1198 1036H451Q403 1036 395 989Z" fill="#171717"/>
+      <path d="M325 698Q316 653 366 653H1236Q1282 653 1275 698L1229 966Q1222 1013 1174 1013H427Q379 1013 371 966Z" fill="#ff6699"/>
+      <path d="M958 999L1253 746 1216 961Q1210 999 1170 999Z" fill="url(#print)" stroke="none"/>
+      <path d="M384 703H585" stroke="#ffb6cf" stroke-width="18"/>
+      <g transform="translate(0 35)">
+      <path d="M813 596L621 791H730V939H896V791H1005Z" fill="#171717"/>
+      <path d="M800 576L608 771H717V919H883V771H992Z" fill="#ffef00" stroke-width="15"/>
+      <path d="M691 734L799 625" stroke="#fff" stroke-width="14"/>
+      </g>
+    </g>
+    <use href="#spark" transform="translate(188 878) scale(1.22)" fill="#ffef00" stroke-width="9"/>
+    <use href="#spark" transform="translate(1406 800) scale(.82)" fill="#fff" stroke-width="10"/>
+    <g transform="rotate(-3 800 1050)">
+      <rect x="432" y="1004" width="752" height="134" rx="67" fill="#171717"/>
+      <rect x="420" y="990" width="752" height="134" rx="67" fill="#fff" stroke-width="10"/>
+      <text x="796" y="1080" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-weight="bold" font-size="62" letter-spacing="5" text-anchor="middle" stroke="none" fill="#171717">工具 · 源码 · 提示词</text>
+    </g>
+  </g>
+</svg>
