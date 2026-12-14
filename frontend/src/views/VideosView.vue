@@ -11,44 +11,269 @@ const matrixGroups = ref<MatrixGroup[]>([])
 const checkedVideos = ref<string[]>([])
 const matrixName = ref('')
 const matrixSource = ref('')
+const matrixSourceManuallyChosen = ref(false)
+const returnToMatrixCreate = ref(false)
 const matrixTarget = ref('')
 const matrixFilter = ref('')
+const matrixMode = ref(false)
+const matrixDialog = ref<'groups' | 'create' | 'join' | 'manage' | null>(null)
+const matrixError = ref('')
+const matrixAddIds = ref<string[]>([])
+const matrixSearch = ref('')
+const matrixCreatorFilter = ref('')
+const matrixSelected = computed(() => videos.value.filter(v => checkedVideos.value.includes(v.id)))
+const activeGroup = computed(() => matrixGroups.value.find(g => g.id === matrixTarget.value))
+const groupMembers = computed(() => videos.value.filter(v => v.matrixGroupId === matrixTarget.value))
+const selectedDuplicates = computed(() => {
+  const counts = new Map<string, number>()
+  for (const video of matrixSelected.value) counts.set(video.creatorId, (counts.get(video.creatorId) ?? 0) + 1)
+  return new Set([...counts].filter(([, count]) => count > 1).map(([id]) => id))
+})
+const groupCandidates = computed(() => {
+  const keyword = matrixSearch.value.trim().toLowerCase()
+  return videos.value.filter(v => !v.matrixGroupId && !groupMembers.value.some(member => member.creatorId === v.creatorId) && (!keyword ||
+    [v.title, v.bvid, creatorNames.value.get(v.uid) ?? '', v.uid].some(x => x.toLowerCase().includes(keyword))))
+})
+const createCandidates = computed(() => {
+  const keyword = matrixSearch.value.trim().toLowerCase()
+  const source = matrixSelected.value.find(v => v.id === matrixSource.value) ?? matrixSelected.value[0]
+  const sourceTime = source ? Date.parse(source.publishedAt) : NaN
+  return videos.value.filter(video => !video.matrixGroupId && !checkedVideos.value.includes(video.id)
+    && !matrixSelected.value.some(item => item.creatorId === video.creatorId)
+    && (!matrixCreatorFilter.value || video.creatorId === matrixCreatorFilter.value)
+    && (!keyword || [video.title, video.bvid, authorName(video), video.uid].some(value => value.toLowerCase().includes(keyword))))
+    .sort((a, b) => {
+      const aTime = Date.parse(a.publishedAt), bTime = Date.parse(b.publishedAt)
+      if (Number.isFinite(sourceTime) && Number.isFinite(aTime) && Number.isFinite(bTime)) {
+        const distance = Math.abs(aTime - sourceTime) - Math.abs(bTime - sourceTime)
+        if (distance) return distance
+      }
+      return a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id)
+    })
+})
+const createCandidateCreators = computed(() => creators.value.filter(creator =>
+  !matrixSelected.value.some(video => video.creatorId === creator.id)
+  && videos.value.some(video => video.creatorId === creator.id && !video.matrixGroupId)))
+const createReady = computed(() => matrixSelected.value.length >= 2 && !selectedDuplicates.value.size
+  && matrixSelected.value.every(video => !video.matrixGroupId) && !!matrixName.value.trim()
+  && matrixSelected.value.some(video => video.id === matrixSource.value))
+const selectedHasTasks = computed(() => matrixSelected.value.some(video => video.tasks.length > 0))
+function updateDefaultTaskSource() {
+  const selected = matrixSelected.value
+  const current = selected.find(video => video.id === matrixSource.value)
+  if (matrixSourceManuallyChosen.value && current) return
+  matrixSourceManuallyChosen.value = false
+  matrixSource.value = (selected.find(video => video.tasks.length > 0) ?? selected[0])?.id ?? ''
+}
+function chooseCreateCandidate(video: DemoVideo) {
+  if (matrixSelected.value.some(item => item.creatorId === video.creatorId)) return
+  checkedVideos.value = [...checkedVideos.value, video.id]
+  updateDefaultTaskSource()
+  if (matrixCreatorFilter.value === video.creatorId) matrixCreatorFilter.value = ''
+  matrixError.value = ''
+}
+const addDuplicates = computed(() => {
+  const counts = new Map<string, number>()
+  for (const video of videos.value.filter(v => matrixAddIds.value.includes(v.id))) {
+    counts.set(video.creatorId, (counts.get(video.creatorId) ?? 0) + 1)
+  }
+  return new Set([...counts].filter(([, count]) => count > 1).map(([id]) => id))
+})
+function authorName(video: DemoVideo) {
+  return creatorNames.value.get(video.uid) ?? `UID ${video.uid}`
+}
+function candidateDate(video: DemoVideo) {
+  const date = new Date(video.publishedAt)
+  return Number.isNaN(date.getTime()) ? '发布时间未知' : date.toLocaleDateString('zh-CN')
+}
+function removeSelected(id: string) {
+  checkedVideos.value = checkedVideos.value.filter(value => value !== id)
+  updateDefaultTaskSource()
+}
+function openMatrix(dialog: 'groups' | 'create' | 'join' | 'manage', groupId = '') {
+  matrixError.value = ''
+  matrixDialog.value = dialog
+  if (groupId) matrixTarget.value = groupId
+  if (dialog === 'create') {
+    matrixSearch.value = ''
+    matrixCreatorFilter.value = ''
+    matrixName.value = ''
+    matrixSourceManuallyChosen.value = false
+    updateDefaultTaskSource()
+  }
+  if (dialog === 'join') matrixTarget.value = groupId
+  if (dialog === 'manage') { matrixSearch.value = ''; matrixAddIds.value = [] }
+}
+function enterMatrixMode() {
+  if (selectedDuplicates.value.size) return
+  matrixMode.value = true
+  const selected = matrixSelected.value
+  if (selected.length === 1 && selected[0]!.matrixGroupId) {
+    openMatrix('manage', selected[0]!.matrixGroupId!)
+  } else if (selected.length) {
+    openMatrix('create')
+  }
+}
+function exitMatrixMode() {
+  matrixMode.value = false
+  matrixFilter.value = ''
+  matrixDialog.value = null
+}
+function editGroupTasks() {
+  const video = groupMembers.value[0]
+  if (!video) { matrixError.value = '该组暂无视频，请先添加视频。'; return }
+  matrixDialog.value = null
+  openEditor(video, 'tasks')
+}
+function configureCreateSource() {
+  const video = matrixSelected.value.find(item => item.id === matrixSource.value) ?? matrixSelected.value[0]
+  if (!video) return
+  returnToMatrixCreate.value = true
+  matrixDialog.value = null
+  openEditor(video, 'tasks')
+}
+function closeEditor() {
+  editingVideo.value = null
+  if (returnToMatrixCreate.value) {
+    returnToMatrixCreate.value = false
+    matrixDialog.value = 'create'
+  }
+}
 async function loadMatrix() {
   matrixGroups.value = await request<MatrixGroup[]>('/work/matrix-groups')
 }
 onMounted(() => { void loadMatrix().catch(cause => { notice.value = errorMessage(cause) }) })
-async function matrixAction(kind: 'create' | 'join' | 'leave' | 'delete') {
-  const selected = videos.value.filter(v => checkedVideos.value.includes(v.id))
+async function matrixAction(kind: 'create' | 'join' | 'leave' | 'delete', ids = checkedVideos.value) {
+  const selected = videos.value.filter(v => ids.includes(v.id))
   const video_versions = Object.fromEntries(selected.map(v => [v.id, v.version]))
-  const group = matrixGroups.value.find(g => g.id === matrixTarget.value)
-  if (kind !== 'delete' && !selected.length) { notice.value = '请先勾选视频。'; return }
+  const group = activeGroup.value
+  matrixError.value = ''
+  if (kind !== 'delete' && (!selected.length || selected.length !== ids.length)) { matrixError.value = '选择的视频已变化，请刷新后重试。'; return }
   if (kind === 'create' && (!matrixName.value.trim() || !selected.some(v => v.id === matrixSource.value))) {
-    notice.value = '请填写组名并选择一个已勾选的视频作为任务来源。'; return
+    matrixError.value = '请填写组名并选择任务来源。'; return
   }
-  if ((kind === 'join' || kind === 'delete') && !group) { notice.value = '请选择视频组。'; return }
-  if (kind === 'create' && selected.length < 2) {
-    notice.value = '创建视频组至少需要选择不同 UP 主的两个视频。'; return
-  }
+  if ((kind === 'join' || kind === 'delete' || kind === 'leave') && !group) { matrixError.value = '请选择视频组。'; return }
+  if (kind === 'create' && selected.length < 2) { matrixError.value = '至少需要两位不同 UP 主的视频。'; return }
   if (kind === 'create' || kind === 'join') {
-    const members = kind === 'join' ? videos.value.filter(v => v.matrixGroupId === group!.id) : []
-    const authors = [...members, ...selected].map(v => v.creatorId)
-    if (new Set(authors).size !== authors.length) {
-      notice.value = '同一个视频组内，每个 UP 主只能有一个视频。'; return
-    }
+    if (selected.some(v => v.matrixGroupId)) { matrixError.value = '已加入其他组的视频请先退出原组。'; return }
+    const authors = [...(kind === 'join' ? groupMembers.value : []), ...selected].map(v => v.creatorId)
+    if (new Set(authors).size !== authors.length) { matrixError.value = '每位 UP 主在同一组内只能有一个视频。'; return }
   }
-  if (!window.confirm(kind === 'leave' || kind === 'delete'
-    ? '确认退出或解散？视频将恢复加入前的独立任务，旧领取凭证可能失效。'
-    : '确认共享任务？原独立任务会保留，加入后使用组任务，原 Skill 链接可能失效。')) return
-  await operate(async () => {
-    if (kind === 'create') await request('/work/matrix-groups', 'POST', {
-      name: matrixName.value.trim(), source_video_id: matrixSource.value, video_versions })
-    if (kind === 'join') await request(`/work/matrix-groups/${group!.id}/members`, 'POST', { version: group!.version, video_versions })
-    if (kind === 'leave') await request('/work/matrix-groups/leave', 'POST', { version: 1, video_versions })
+  if (kind === 'leave' && selected.some(v => v.matrixGroupId !== group!.id)) {
+    matrixError.value = '所选视频不属于当前组，请刷新后重试。'; return
+  }
+  const confirmation = kind === 'delete'
+    ? `确认解散“${group!.name}”？组内视频将恢复加入前的独立任务，旧 Skill 链接可能失效。`
+    : kind === 'leave'
+      ? `确认移出 ${selected.map(v => v.title).join('、')}？移出后恢复原独立任务，旧 Skill 链接可能失效。`
+      : `确认让 ${selected.length} 个视频使用共享任务？原独立任务会保留，原 Skill 链接可能失效。`
+  if (!window.confirm(confirmation)) return
+  if (busy.value || batchBusy.value || loading.value) return
+  busy.value = true
+  try {
+    if (kind === 'create') {
+      const created = await request<MatrixGroup>('/work/matrix-groups', 'POST', {
+        name: matrixName.value.trim(), source_video_id: matrixSource.value, video_versions })
+      matrixTarget.value = created.id
+    }
+    if (kind === 'join') await request(`/work/matrix-groups/${group!.id}/members`, 'POST', {version: group!.version, video_versions})
+    if (kind === 'leave') await request('/work/matrix-groups/leave', 'POST', {version: group!.version, video_versions})
     if (kind === 'delete') await request(`/work/matrix-groups/${group!.id}?version=${group!.version}`, 'DELETE')
     checkedVideos.value = []
+    matrixAddIds.value = []
     await Promise.all([loadWorkData(), loadMatrix()])
+    if (kind === 'delete') { if (matrixFilter.value === group!.id) matrixFilter.value = ''; matrixTarget.value = ''; matrixDialog.value = 'groups' }
+    else matrixDialog.value = 'manage'
     notice.value = '视频组已更新。'
+  } catch (cause) { matrixError.value = errorMessage(cause) }
+  finally { busy.value = false }
+}
+
+interface BatchDraft { video: DemoVideo; tasks: VideoTask[]; original: string; status: string }
+const batchTasksOpen = ref(false)
+const batchDrafts = ref<BatchDraft[]>([])
+const batchTaskError = ref('')
+const batchSaving = ref(false)
+
+function invertVisibleSelection() {
+  const visible = new Set(filteredVideos.value.map(v => v.id))
+  const next = checkedVideos.value.filter(id => !visible.has(id))
+  for (const video of filteredVideos.value) if (!checkedVideos.value.includes(video.id)) next.push(video.id)
+  checkedVideos.value = next
+}
+function openBatchTasks() {
+  const shared = new Map<string, VideoTask[]>()
+  batchDrafts.value = matrixSelected.value.map(video => {
+    const key = video.matrixGroupId || video.id
+    if (!shared.has(key)) shared.set(key, copyTasks(video.tasks))
+    const tasks = shared.get(key)!
+    return {video, tasks, original: JSON.stringify(tasks), status: ''}
   })
+  batchTaskError.value = ''
+  batchTasksOpen.value = true
+}
+function addBatchTask(draft: BatchDraft, kind: VideoTask['kind']) {
+  draft.tasks.push(kind === 'qwen-office'
+    ? {kind, title: '千问办公', intro: '', skillName: '', skillDescription: '', instruction: ''}
+    : {kind, title: '网盘资料', description: '', links: [{label: '下载地址', url: '', code: ''}]})
+}
+async function saveBatchTasks() {
+  if (batchSaving.value) return
+  const unique = new Map<string, BatchDraft>()
+  for (const draft of batchDrafts.value) {
+    if (JSON.stringify(draft.tasks) === draft.original) continue
+    const key = draft.video.matrixGroupId || draft.video.id
+    if (!unique.has(key)) unique.set(key, draft)
+    for (const task of draft.tasks) {
+      if (task.kind === 'qwen-office' && !task.instruction.trim()) { batchTaskError.value = `${draft.video.title}：请填写执行指引。`; return }
+      if (task.kind === 'cloud-drive' && (!task.description.trim() || !task.links.length || task.links.some(l => !isHttpUrl(l.url.trim())))) {
+        batchTaskError.value = `${draft.video.title}：请填写资料描述和有效的下载地址。`; return
+      }
+    }
+  }
+  if (!unique.size) { batchTaskError.value = '没有需要保存的修改。'; return }
+  if ([...unique.values()].some(d => d.video.matrixGroupId) && !window.confirm('包含共享任务，修改将同步到对应组内所有视频。确认保存？')) return
+  batchSaving.value = true
+  batchTaskError.value = ''
+  let saved = 0
+  try {
+    for (const [key, draft] of unique) {
+      try {
+        await replaceWorkTasks(draft.video, draft.tasks)
+        saved++
+        for (const item of batchDrafts.value.filter(d => (d.video.matrixGroupId || d.video.id) === key)) item.status = '已保存'
+      } catch (cause) {
+        for (const item of batchDrafts.value.filter(d => (d.video.matrixGroupId || d.video.id) === key)) item.status = errorMessage(cause)
+      }
+    }
+    const failed = [...unique.keys()].filter(key => batchDrafts.value.find(d => (d.video.matrixGroupId || d.video.id) === key)?.status !== '已保存').length
+    try {
+      await Promise.all([loadWorkData(), loadMatrix()])
+      for (const draft of batchDrafts.value) {
+        const fresh = videos.value.find(v => v.id === draft.video.id)
+        if (fresh && draft.status === '已保存') { draft.video = fresh; draft.original = JSON.stringify(draft.tasks) }
+      }
+    } catch { batchTaskError.value = '保存结果已保留，刷新列表失败，请关闭后手动刷新。'; return }
+    batchTaskError.value = failed ? `已保存 ${saved} 项，${failed} 项失败，请查看对应视频的提示。` : ''
+    if (!failed) { batchTasksOpen.value = false; notice.value = `已保存 ${saved} 项任务配置。` }
+  } finally { batchSaving.value = false }
+}
+async function deleteSelectedVideos() {
+  const selected = [...matrixSelected.value]
+  if (!selected.length || !window.confirm(`确认删除选中的 ${selected.length} 个视频及其任务？此操作无法撤销。`)) return
+  if (busy.value || batchBusy.value || loading.value) return
+  busy.value = true
+  const failed: string[] = []
+  try {
+    for (const video of selected) {
+      try { await deleteWorkVideo(video); checkedVideos.value = checkedVideos.value.filter(id => id !== video.id) }
+      catch (cause) { failed.push(`${video.bvid}：${errorMessage(cause)}`) }
+    }
+    try { await Promise.all([loadWorkData(), loadMatrix()]) }
+    catch { error.value = '删除已处理，刷新列表失败，请手动刷新。'; return }
+    if (failed.length) error.value = `已删除 ${selected.length - failed.length} 个，以下删除失败：${failed.join('；')}`
+    else notice.value = `已删除 ${selected.length} 个视频。`
+  } finally { busy.value = false }
 }
 
 const batchBusy = ref(false)
@@ -60,7 +285,7 @@ const syncingName = ref('')
 let syncController: AbortController | undefined
 onBeforeUnmount(() => syncController?.abort())
 async function operate(action: () => Promise<void>, target = error) {
-  if (busy.value || batchBusy.value || loading.value) return
+  if (busy.value || batchBusy.value || batchSaving.value || loading.value) return
   busy.value = true
   target.value = ''
   try { await action() } catch (cause) { target.value = errorMessage(cause) }
@@ -247,11 +472,17 @@ async function saveEditor() {
       }
     }
     await operate(async () => {
+      if (editingVideo.value!.matrixGroupId) {
+        const count = videos.value.filter(v => v.matrixGroupId === editingVideo.value!.matrixGroupId).length
+        if (!window.confirm(`将同步修改组内 ${count} 个视频的共享任务，确认保存？`)) return
+      }
       await replaceWorkTasks(editingVideo.value!, tasks)
-      editingVideo.value = null
       await loadWorkData()
       await loadMatrix()
-      notice.value = '任务配置已保存，共享组内视频已同步。'
+      if (returnToMatrixCreate.value) matrixSourceManuallyChosen.value = false
+      updateDefaultTaskSource()
+      closeEditor()
+      notice.value = '任务配置已保存。'
     }, editorError)
   }
 }
@@ -272,10 +503,12 @@ async function confirmDelete() {
 function closeOnEscape(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
   if (menuVideo.value) { closeVideoMenu(); return }
-  if (busy.value || batchBusy.value) return
+  if (busy.value || batchBusy.value || batchSaving.value) return
+  if (batchTasksOpen.value) { batchTasksOpen.value = false; return }
   if (deletingVideo.value) deletingVideo.value = null
-  else if (editingVideo.value) editingVideo.value = null
+  else if (editingVideo.value) closeEditor()
   else if (selectedVideo.value) selectedVideo.value = null
+  else if (matrixDialog.value) matrixDialog.value = null
   else showAdd.value = false
 }
 
@@ -295,7 +528,7 @@ watch(selectedUid, (uid) => {
 const filteredVideos = computed(() => {
   const keyword = search.value.trim().toLocaleLowerCase()
   return videos.value.filter((video) => {
-    const matchesCreator = (!selectedUid.value || video.uid === selectedUid.value) && (!matrixFilter.value || video.matrixGroupId === matrixFilter.value)
+    const matchesCreator = (!selectedUid.value || video.uid === selectedUid.value) && (!matrixMode.value || !matrixFilter.value || video.matrixGroupId === matrixFilter.value)
     const matchesSearch = !keyword || video.title.toLocaleLowerCase().includes(keyword) || video.bvid.toLocaleLowerCase().includes(keyword)
     return matchesCreator && matchesSearch && (!categoryFilter.value || video.categoryIds.includes(categoryFilter.value))
   }).sort((a, b) => {
@@ -397,19 +630,16 @@ onBeforeUnmount(() => {
         <label class="select-control"><span>排序</span><select v-model="sortBy"><option value="published">发布时间从新到旧</option><option value="views">播放量从高到低</option><option value="title">标题</option></select></label>
         <div class="sync-control"><button class="secondary-button" type="button" :disabled="!selectedCreator" :title="selectedCreator ? '从 B 站读取最新视频' : '请先选择一位 UP 主'" @click="openSync">视频同步配置</button></div>
       </div>
-      <details class="matrix-tools" aria-label="矩阵视频组">
-        <summary class="matrix-summary"><span class="matrix-summary-title"><span class="matrix-icon" aria-hidden="true">▦</span><span><strong>矩阵视频组</strong><small>管理同一期视频的共享任务</small></span></span><span class="matrix-summary-meta">{{ matrixGroups.length }} 个分组 · 已选 {{ checkedVideos.length }} 个视频 <span class="matrix-chevron">⌄</span></span></summary>
-        <div class="matrix-selection"><div><span class="matrix-selection-title">已选择 <strong>{{ checkedVideos.length }}</strong> 个视频</span><span class="matrix-hint">在下方视频列表中勾选同一期内容</span></div><div class="matrix-selection-actions"><button type="button" class="matrix-link" @click="checkedVideos = filteredVideos.map(v => v.id)">选择当前筛选</button><button type="button" class="matrix-link" :disabled="!checkedVideos.length" @click="checkedVideos = []">清空选择</button></div></div>
-        <div class="matrix-grid">
-          <div class="matrix-card"><div class="matrix-card-heading"><span class="matrix-step">01</span><div><h3>创建视频组</h3><p>至少选择两位不同 UP 主的视频，每位 UP 主限一个</p></div></div><div class="matrix-fields"><label>新组名称<input v-model="matrixName" maxlength="200" placeholder="例如 第12期 AI办公"></label><label>任务来源<select v-model="matrixSource"><option value="">选择已勾选视频</option><option v-for="v in videos.filter(v => checkedVideos.includes(v.id))" :key="v.id" :value="v.id">{{ v.title }}</option></select></label></div><button type="button" class="matrix-primary" @click="matrixAction('create')">＋ 建立视频组</button></div>
-          <div class="matrix-card"><div class="matrix-card-heading"><span class="matrix-step">02</span><div><h3>管理已有视频组</h3><p>添加或移出视频，退出后恢复原任务</p></div></div><label>选择视频组<select v-model="matrixTarget"><option value="">请选择视频组</option><option v-for="g in matrixGroups" :key="g.id" :value="g.id">{{ g.name }}</option></select></label><div class="matrix-actions"><button type="button" class="matrix-secondary" @click="matrixAction('join')">加入所选视频</button><button type="button" class="matrix-secondary" @click="matrixAction('leave')">退出视频组</button><button type="button" class="matrix-danger" @click="matrixAction('delete')">解散组</button></div></div>
+      <div v-if="matrixMode" class="matrix-mode-row">
+        <div><strong>视频组模式</strong><span>选择视频后，可在底部操作栏建组或加入已有组</span></div>
+        <div class="matrix-bar-actions">
+          <label>视频组 <select v-model="matrixFilter"><option value="">全部视频</option><option v-for="g in matrixGroups" :key="g.id" :value="g.id">{{ g.name }}</option></select></label><button type="button" class="secondary-button" @click="openMatrix('groups')">管理视频组</button>
         </div>
-        <div class="matrix-filter"><label>查看视频组<select v-model="matrixFilter"><option value="">全部视频</option><option v-for="g in matrixGroups" :key="g.id" :value="g.id">{{ g.name }}</option></select></label></div>
-      </details>
+      </div>
       <div class="results-heading"><h2>视频列表</h2><span>当前筛选 <strong>{{ filteredVideos.length }}</strong> 个视频</span></div>
       <div v-if="filteredVideos.length" class="table-wrap">
-        <table><thead><tr><th>选择 / 视频组</th><th>视频</th><th>UP 主</th><th>分类</th><th>核心统计</th><th>发布</th><th>内容状态</th><th>任务类型</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="video in filteredVideos" :key="video.id"><td><input v-model="checkedVideos" type="checkbox" :value="video.id" :aria-label="'选择 ' + video.title"><span>{{ matrixGroups.find(g => g.id === video.matrixGroupId)?.name ?? '独立任务' }}</span></td><td class="video-cell"><div class="video-cell-inner"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span><br v-if="video.categoryIds.length"><span v-for="id in video.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
+        <table><thead><tr><th>{{ matrixMode ? '选择 / 视频组' : '选择' }}</th><th>视频</th><th>UP 主</th><th>分类</th><th>核心统计</th><th>发布</th><th>内容状态</th><th>任务类型</th><th>操作</th></tr></thead>
+          <tbody><tr v-for="video in filteredVideos" :key="video.id"><td><input v-model="checkedVideos" type="checkbox" :value="video.id" :aria-label="'选择 ' + video.title"><button v-if="matrixMode && video.matrixGroupId" class="matrix-group-link" type="button" @click="openMatrix('manage', video.matrixGroupId)">{{ matrixGroups.find(g => g.id === video.matrixGroupId)?.name ?? '查看视频组' }}</button><span v-else-if="matrixMode">未分组</span></td><td class="video-cell"><div class="video-cell-inner"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }}</span></div></div></td><td>{{ creatorNames.get(video.uid) ?? `UID ${video.uid}` }}</td><td><span class="category-tag">{{ video.category }}</span><br v-if="video.categoryIds.length"><span v-for="id in video.categoryIds" :key="id" class="category-tag">{{ videoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }}</span><span>点赞 {{ video.likes.toLocaleString('zh-CN') }} · 收藏 {{ video.favorite.toLocaleString('zh-CN') }}</span><span>投币 {{ video.coin.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }}</span></div></td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><span class="status-tag" :class="video.tasks.length ? 'ready' : 'pending'"><i></i>{{ video.tasks.length ? '已配置' : '待配置' }}</span></td><td><div class="task-tags"><span v-for="(task, taskIndex) in video.tasks" :key="taskIndex" class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span><span v-if="!video.tasks.length">—</span></div></td><td><button class="view-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="work-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody>
         </table>
       </div>
       <div v-else-if="!loading && !loadError" class="empty-state"><span class="empty-icon" aria-hidden="true">▷</span><h2>没有找到匹配的视频</h2><p>{{ search ? '试试其他标题关键词或 BV 号。' : '当前 UP 主还没有可展示的视频。' }}</p><button v-if="search" class="clear-button" type="button" @click="clearSearch">清除搜索条件</button></div>
@@ -419,14 +649,159 @@ onBeforeUnmount(() => {
       <template v-if="menuVideo">
         <button class="view-button" type="button" :disabled="busy || loading" @click="copyResourceLink(menuVideo)">复制链接</button>
         <button class="view-button" type="button" :disabled="busy || loading" @click="selectedVideo = menuVideo">视频详情与任务</button>
-        <button class="view-button" type="button" :disabled="busy || loading" @click="openEditor(menuVideo, 'tasks')">配置任务</button>
+        <button class="view-button" type="button" :disabled="busy || loading" @click="openEditor(menuVideo, 'tasks')">{{ menuVideo.matrixGroupId ? '配置共享任务' : '配置任务' }}</button>
         <button class="view-button" type="button" :disabled="busy || loading" @click="openEditor(menuVideo, 'info')">编辑视频</button>
         <button class="danger-button" type="button" :disabled="busy || loading" @click="deletingVideo = menuVideo">删除</button>
       </template>
     </div>
+    <div v-if="checkedVideos.length || matrixMode" class="bulk-toolbar" role="toolbar" aria-label="批量视频操作">
+      <strong>已选 {{ checkedVideos.length }} 个视频</strong>
+      <button type="button" :disabled="busy || loading" @click="invertVisibleSelection">反选当前列表</button>
+      <button type="button" :disabled="busy || loading || !checkedVideos.length" @click="openBatchTasks">批量配置任务</button>
+      <button type="button" class="bulk-delete" :disabled="busy || loading || !checkedVideos.length" @click="deleteSelectedVideos">批量删除</button>
+      <button v-if="!matrixMode && !selectedDuplicates.size" type="button" :disabled="busy || loading || !checkedVideos.length" @click="enterMatrixMode">开启视频组功能</button>
+      <template v-if="matrixMode"><template v-if="!selectedDuplicates.size"><button type="button" :disabled="busy || loading || !checkedVideos.length" @click="openMatrix('create')">创建视频组</button><button type="button" :disabled="busy || loading || !checkedVideos.length" @click="openMatrix('join')">加入视频组</button></template><button type="button" :disabled="busy || loading" @click="exitMatrixMode">退出视频组模式</button></template>
+      <button type="button" :disabled="busy || loading || !checkedVideos.length" @click="checkedVideos = []">清空选择</button>
+    </div>
     <Teleport to="body">
       <fieldset class="admin-theme-overlay" :disabled="busy || loading" style="border: 0; padding: 0; margin: 0">
       <p v-if="busy && (showAdd || selectedVideo || editingVideo || deletingVideo)" role="status" style="position: fixed; z-index: 10001; top: 10px; left: 40%; background: white; padding: 12px">正在处理，请稍候…</p>
+
+
+      <div v-if="batchTasksOpen" class="modal-overlay">
+        <section class="task-modal batch-task-modal" role="dialog" aria-modal="true" aria-labelledby="batch-task-title">
+          <header class="modal-heading"><div><span class="detail-eyebrow">批量操作</span><h2 id="batch-task-title">批量配置任务</h2><p>逐个修改视频的任务，保存时仅提交有变动的视频。</p></div><button type="button" class="close-button" :disabled="batchSaving" aria-label="关闭批量任务" @click="batchTasksOpen = false">×</button></header>
+          <p v-if="batchTaskError" class="form-error" role="alert">{{ batchTaskError }}</p>
+          <div class="batch-video-list">
+            <article v-for="draft in batchDrafts" :key="draft.video.id" class="batch-video">
+              <header><div><strong>{{ draft.video.title }}</strong><p>{{ authorName(draft.video) }} · {{ draft.video.bvid }}</p></div><span v-if="draft.video.matrixGroupId" class="task-tag">共享任务 · {{ matrixGroups.find(g => g.id === draft.video.matrixGroupId)?.name }}</span></header>
+              <p v-if="draft.video.matrixGroupId" class="matrix-warning">同组视频共用任务，编辑此处会同步显示在选中的同组视频，保存后影响整组。</p>
+              <p v-if="draft.status" class="batch-status" role="status">{{ draft.status }}</p>
+              <p v-if="!draft.tasks.length" class="identity-note">暂无任务，可添加或保持为空。</p>
+              <fieldset v-for="(task, taskIndex) in draft.tasks" :key="taskIndex" class="task-editor">
+                <legend>任务 {{ taskIndex + 1 }} · {{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</legend>
+                <button class="danger-button remove-task" type="button" :disabled="batchSaving" @click="draft.tasks.splice(taskIndex, 1)">删除此任务</button>
+                <template v-if="task.kind === 'qwen-office'"><label>执行指引<textarea v-model="task.instruction" rows="4" :disabled="batchSaving"></textarea></label></template>
+                <template v-else>
+                  <label>资料描述<textarea v-model="task.description" rows="3" :disabled="batchSaving"></textarea></label>
+                  <fieldset v-for="(link, linkIndex) in task.links" :key="linkIndex" class="link-editor">
+                    <legend>下载地址 {{ linkIndex + 1 }}</legend>
+                    <label>URL<input v-model="link.url" type="url" :disabled="batchSaving"></label>
+                    <label>提取码（选填）<input v-model="link.code" :disabled="batchSaving"></label>
+                    <button type="button" class="danger-button" :disabled="batchSaving" @click="task.links.splice(linkIndex, 1)">删除链接</button>
+                  </fieldset>
+                  <button type="button" class="secondary-button" :disabled="batchSaving" @click="task.links.push({label: '下载地址', url: '', code: ''})">添加下载地址</button>
+                </template>
+              </fieldset>
+              <div class="task-add-actions"><button type="button" class="secondary-button" :disabled="batchSaving" @click="addBatchTask(draft, 'qwen-office')">添加千问办公 Skill</button><button type="button" class="secondary-button" :disabled="batchSaving" @click="addBatchTask(draft, 'cloud-drive')">添加网盘分享</button></div>
+            </article>
+          </div>
+          <footer class="form-actions matrix-footer"><button type="button" class="secondary-button" :disabled="batchSaving" @click="batchTasksOpen = false">关闭</button><button type="button" class="primary-button" :disabled="batchSaving" @click="saveBatchTasks">{{ batchSaving ? '正在保存…' : '保存修改' }}</button></footer>
+        </section>
+      </div>
+      <div v-if="matrixDialog" class="modal-overlay">
+        <section class="task-modal matrix-dialog" :class="{ 'create-dialog': matrixDialog === 'create' }" role="dialog" aria-modal="true" aria-labelledby="matrix-dialog-title">
+          <header class="modal-heading">
+            <div><span class="detail-eyebrow">矩阵视频组</span><h2 id="matrix-dialog-title">{{ matrixDialog === 'groups' ? '管理视频组' : matrixDialog === 'create' ? '创建视频组' : matrixDialog === 'join' ? '加入已有组' : activeGroup?.name || '视频组' }}</h2>
+              <p v-if="matrixDialog === 'manage'">每位 UP 主最多一个视频，组内任务统一维护。</p>
+              <p v-else-if="matrixDialog === 'groups'">查看成员、管理共享任务或添加视频。</p>
+              <p v-else>请确认已选择的视频及所属 UP 主。</p>
+            </div>
+            <button class="close-button" type="button" aria-label="关闭视频组弹窗" @click="matrixDialog = null">×</button>
+          </header>
+          <p v-if="matrixError" class="form-error" role="alert">{{ matrixError }}</p>
+
+          <template v-if="matrixDialog === 'groups'">
+            <p v-if="!matrixGroups.length" class="matrix-empty">还没有视频组。在列表中勾选不同 UP 主的视频后创建。</p>
+            <div v-else class="matrix-list">
+              <button v-for="group in matrixGroups" :key="group.id" type="button" class="matrix-list-item" @click="openMatrix('manage', group.id)">
+                <span><strong>{{ group.name }}</strong><small>{{ videos.filter(v => v.matrixGroupId === group.id).length }} 个视频</small></span><span aria-hidden="true">查看 ›</span>
+              </button>
+            </div>
+          </template>
+
+          <template v-if="matrixDialog === 'create'">
+            <div class="create-layout">
+              <section class="create-selected" aria-labelledby="create-selected-title">
+                <div class="create-section-title"><div><h3 id="create-selected-title">已选视频</h3><p>每位 UP 主选择一个视频</p></div><span>{{ matrixSelected.length }} 个</span></div>
+                <p v-if="!matrixSelected.length" class="create-empty">还没有选中视频。请从右侧选择。</p>
+                <div v-for="video in matrixSelected" :key="video.id" class="create-video selected" :class="{ conflict: selectedDuplicates.has(video.creatorId) || !!video.matrixGroupId }">
+                  <div class="create-video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>无封面</span></div>
+                  <div class="create-video-info"><strong>{{ authorName(video) }}</strong><span>{{ video.title }}</span><small>{{ video.bvid }} · {{ video.tasks.length }} 项任务</small><small v-if="selectedDuplicates.has(video.creatorId) || video.matrixGroupId" class="create-conflict">{{ video.matrixGroupId ? '已加入视频组，请先退出' : '同一 UP 主只能选择一个' }}</small></div>
+                  <button type="button" class="create-remove" :aria-label="'移除 ' + video.title" @click="removeSelected(video.id)">×</button>
+                </div>
+                <div class="create-config">
+                  <label>视频组名称<input v-model.trim="matrixName" maxlength="200" placeholder="例如：第 12 期 AI 办公"></label>
+                  <label>共享任务来源<select v-model="matrixSource" @change="matrixSourceManuallyChosen = true"><option value="">请选择来源视频</option><option v-for="video in matrixSelected" :key="video.id" :value="video.id">{{ authorName(video) }} · {{ video.title }}（{{ video.tasks.length }} 项任务）</option></select></label>
+                  <p>整组使用来源视频的任务。各视频原有任务会保留，退出组后恢复。</p>
+                  <div v-if="matrixSelected.length >= 2 && !selectedHasTasks" class="create-source-note">已选视频都没有配置任务。<button type="button" class="matrix-back" @click="configureCreateSource">先配置来源视频的任务</button>，也可以先创建空视频组。</div>
+                  <p v-else-if="matrixSource && !matrixSelected.find(v => v.id === matrixSource)?.tasks.length" class="create-source-note">当前来源没有任务，整组创建后将暂时为空。</p>
+                </div>
+              </section>
+              <section class="create-picker" aria-labelledby="create-picker-title">
+                <div class="create-section-title"><div><h3 id="create-picker-title">添加其他账号的视频</h3><p>点击添加同一期视频</p></div><span>{{ createCandidates.length }} 个可查看</span></div>
+                <div class="create-filters"><label><span class="visually-hidden">筛选 UP 主</span><select v-model="matrixCreatorFilter"><option value="">全部 UP 主</option><option v-for="creator in createCandidateCreators" :key="creator.id" :value="creator.id">{{ creator.name }}</option></select></label><label><span class="visually-hidden">搜索候选视频</span><input v-model.trim="matrixSearch" placeholder="搜索标题、BV 号或 UP 主"></label></div>
+                <p class="create-sort-note">按与任务来源视频发布时间的接近程度排序</p>
+                <div class="create-candidates">
+                  <p v-if="!createCandidates.length" class="create-empty">没有找到可添加的视频。请更换筛选或先导入其他 UP 主的视频。</p>
+                  <div v-for="video in createCandidates.slice(0, 100)" :key="video.id" class="create-video candidate">
+                    <div class="create-video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" loading="lazy" @error="failedImages[video.cover_url] = true"><span v-else>无封面</span></div>
+                    <div class="create-video-info"><strong>{{ authorName(video) }}</strong><span>{{ video.title }}</span><small>{{ video.bvid }} · {{ candidateDate(video) }}</small></div>
+                    <button type="button" class="create-add-button" @click="chooseCreateCandidate(video)">＋ 添加</button>
+                  </div>
+                  <p v-if="createCandidates.length > 100" class="create-sort-note">仅显示前 100 个结果，请选择 UP 主或搜索缩小范围。</p>
+                </div>
+              </section>
+            </div>
+            <footer class="form-actions matrix-footer create-footer"><span>{{ matrixSelected.length < 2 ? '至少选择两位不同 UP 主的视频' : '已选择 ' + matrixSelected.length + ' 个视频' }}</span><button type="button" class="secondary-button" @click="matrixDialog = null">取消</button><button type="button" class="primary-button" :disabled="!createReady" @click="matrixAction('create')">创建视频组</button></footer>
+          </template>
+
+          <template v-if="matrixDialog === 'join'">
+            <div class="matrix-dialog-section">
+              <div class="matrix-section-title"><h3>已选视频</h3><span>{{ matrixSelected.length }} 个</span></div>
+              <p v-if="!matrixSelected.length" class="matrix-empty">请先在视频列表中勾选视频。</p>
+              <div v-for="video in matrixSelected" :key="video.id" class="matrix-member" :class="{ conflict: selectedDuplicates.has(video.creatorId) || !!video.matrixGroupId }">
+                <div><strong>{{ authorName(video) }}</strong><span>{{ video.title }}</span><small>{{ video.bvid }}<template v-if="selectedDuplicates.has(video.creatorId)"> · 同一 UP 主只能选择一个视频</template><template v-else-if="video.matrixGroupId"> · 已加入其他组，请先退出</template></small></div>
+                <button type="button" @click="removeSelected(video.id)">移除</button>
+              </div>
+            </div>
+            <div class="matrix-dialog-fields">
+              <label>加入视频组<select v-model="matrixTarget"><option value="">请选择视频组</option><option v-for="group in matrixGroups" :key="group.id" :value="group.id">{{ group.name }}</option></select><small v-if="!matrixGroups.length">暂无视频组，请先创建。</small></label>
+              <div v-if="activeGroup" class="matrix-existing"><strong>组内已有 {{ groupMembers.length }} 个视频</strong><span v-for="video in groupMembers" :key="video.id">{{ authorName(video) }} · {{ video.title }}</span></div>
+            </div>
+            <footer class="form-actions matrix-footer"><button type="button" class="secondary-button" @click="matrixDialog = null">取消</button><button type="button" class="primary-button" :disabled="!matrixSelected.length || selectedDuplicates.size > 0" @click="matrixAction('join')">确认加入</button></footer>
+          </template>
+
+          <template v-if="matrixDialog === 'manage' && activeGroup">
+            <button type="button" class="matrix-back" @click="openMatrix('groups')">‹ 返回全部视频组</button>
+            <div class="matrix-dialog-section">
+              <div class="matrix-section-title"><h3>组内成员</h3><span>{{ groupMembers.length }} 个视频</span></div>
+              <p v-if="!groupMembers.length" class="matrix-empty">组内暂无视频，可以在下方添加。</p>
+              <div v-for="video in groupMembers" :key="video.id" class="matrix-member">
+                <div><strong>{{ authorName(video) }}</strong><span>{{ video.title }}</span><small>{{ video.bvid }}</small></div>
+                <button type="button" @click="matrixAction('leave', [video.id])">移出</button>
+              </div>
+            </div>
+            <div class="matrix-shared">
+              <div><strong>共享任务</strong><p>{{ groupMembers[0]?.tasks.length ?? 0 }} 项任务 · 修改后对组内 {{ groupMembers.length }} 个视频生效</p></div>
+              <button class="secondary-button" type="button" :disabled="!groupMembers.length" @click="editGroupTasks">配置共享任务</button>
+              <ul v-if="groupMembers[0]?.tasks.length"><li v-for="(task, i) in groupMembers[0].tasks" :key="i">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }} · {{ task.title }}</li></ul>
+            </div>
+            <details class="matrix-add">
+              <summary>添加其他账号的视频</summary>
+              <label>搜索视频或 UP 主<input v-model.trim="matrixSearch" placeholder="输入视频标题、BV 号或 UP 主"></label>
+              <p v-if="!groupCandidates.length" class="matrix-empty">没有可添加的视频。</p>
+              <div class="matrix-candidates"><label v-for="video in groupCandidates" :key="video.id" class="matrix-candidate">
+                <input v-model="matrixAddIds" type="checkbox" :value="video.id">
+                <span><strong>{{ authorName(video) }}</strong> · {{ video.title }}<small>{{ video.bvid }}<template v-if="addDuplicates.has(video.creatorId)"> · 同一 UP 主只能选择一个视频</template></small></span>
+              </label></div>
+              <button type="button" class="secondary-button" :disabled="!matrixAddIds.length || addDuplicates.size > 0" @click="matrixAction('join', matrixAddIds)">添加所选视频（{{ matrixAddIds.length }}）</button>
+            </details>
+            <footer class="matrix-manage-footer"><span>解散后，组内视频恢复原独立任务。</span><button type="button" class="danger-button" @click="matrixAction('delete')">解散视频组</button></footer>
+          </template>
+          <p v-if="matrixDialog === 'manage' && !activeGroup" class="matrix-empty">视频组不存在或已删除，请刷新页面。</p>
+        </section>
+      </div>
       <div v-if="showSync" class="modal-overlay">
         <section class="task-modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="sync-title">
           <header class="modal-heading"><div><h2 id="sync-title">视频同步配置</h2><p>{{ selectedCreator?.name }}</p></div><button class="close-button" type="button" aria-label="关闭视频同步配置" @click="showSync = false">×</button></header>
@@ -480,7 +855,7 @@ onBeforeUnmount(() => {
             <div class="detail-intro"><h3>视频简介</h3><p class="video-description">{{ selectedVideo.description || '暂无简介' }}</p></div>
           </section>
           <section class="detail-tasks" aria-labelledby="detail-tasks-title">
-          <div class="detail-section-heading"><div><h3 id="detail-tasks-title">领取任务 <span class="detail-task-count">{{ selectedVideo.tasks.length }}</span></h3><p>用户完成互动后可领取的内容</p></div><button class="primary-button" type="button" @click="openEditor(selectedVideo, 'tasks')">配置任务</button></div>
+          <div class="detail-section-heading"><div><h3 id="detail-tasks-title">{{ selectedVideo.matrixGroupId ? '共享任务' : '领取任务' }} <span class="detail-task-count">{{ selectedVideo.tasks.length }}</span></h3><p>{{ selectedVideo.matrixGroupId ? `视频组：${matrixGroups.find(g => g.id === selectedVideo?.matrixGroupId)?.name ?? '未知'} · 修改同步到组内所有视频` : '用户完成互动后可领取的内容' }}</p></div><button class="primary-button" type="button" @click="openEditor(selectedVideo, 'tasks')">{{ selectedVideo.matrixGroupId ? '配置共享任务' : '配置任务' }}</button></div>
           <p v-if="!selectedVideo.tasks.length" class="detail-empty">该视频暂未配置任务，点击上方按钮添加。</p>
           <article v-for="(task, index) in selectedVideo.tasks" :key="index" class="task-detail">
             <div class="detail-task-heading"><span class="detail-task-index">{{ String(index + 1).padStart(2, '0') }}</span><span class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span></div>
@@ -507,7 +882,7 @@ onBeforeUnmount(() => {
         <section class="task-modal editor-modal" role="dialog" aria-modal="true" aria-labelledby="editor-modal-title">
           <header class="modal-heading">
             <div><h2 id="editor-modal-title">{{ editorMode === 'tasks' ? '配置任务' : '编辑视频' }}</h2><p>{{ editingVideo.title }} · {{ editingVideo.bvid }}</p></div>
-            <button class="close-button" type="button" aria-label="关闭编辑" @click="editingVideo = null">×</button>
+            <button class="close-button" type="button" aria-label="关闭编辑" @click="closeEditor">×</button>
           </header>
           <form class="add-form" novalidate @submit.prevent="saveEditor">
             <template v-if="editorMode === 'info'">
@@ -523,6 +898,7 @@ onBeforeUnmount(() => {
               <section class="parse-preview"><p>以下上游资料将保留，保存修改标题、B站分区与自定义分类。</p><p>时长 {{ formatDuration(editingVideo.duration) }} · 作者 {{ editingVideo.owner_name || creatorNames.get(editingVideo.uid) }}</p><p class="video-description">{{ editingVideo.description || '暂无简介' }}</p><details><summary>封面、作者及完整统计</summary><pre>{{ JSON.stringify({ cover_url: editingVideo.cover_url, owner: editingVideo.owner, stat: videoStatistics(editingVideo) }, null, 2) }}</pre></details></section>
             </template>
             <template v-else>
+              <p v-if="editingVideo.matrixGroupId" class="matrix-warning">共享任务 · {{ matrixGroups.find(g => g.id === editingVideo?.matrixGroupId)?.name }}。保存会同步影响组内 {{ videos.filter(v => v.matrixGroupId === editingVideo?.matrixGroupId).length }} 个视频。</p>
               <p v-if="!draftTasks.length" class="identity-note">暂未配置任务。可添加任务，或保存为空以恢复待配置状态。</p>
               <fieldset v-for="(task, index) in draftTasks" :key="index" class="task-editor">
                 <legend>任务 {{ index + 1 }} · {{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</legend>
@@ -544,7 +920,7 @@ onBeforeUnmount(() => {
               <div class="task-add-actions"><button class="secondary-button" type="button" @click="addTask('qwen-office')">添加千问办公 Skill</button><button class="secondary-button" type="button" @click="addTask('cloud-drive')">添加网盘分享</button></div>
             </template>
             <p v-if="editorError" class="form-error" role="alert">{{ editorError }} <button type="button" @click="refresh">刷新数据并重新编辑</button></p>
-            <div class="form-actions editor-actions"><button class="secondary-button" type="button" @click="editingVideo = null">取消</button><button class="primary-button" type="submit">保存</button></div>
+            <div class="form-actions editor-actions"><button class="secondary-button" type="button" @click="closeEditor">取消</button><button class="primary-button" type="submit">保存</button></div>
           </form>
         </section>
       </div>
@@ -562,6 +938,36 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.matrix-dialog.create-dialog { width: min(100%, 1040px); }
+.create-layout { display: grid; grid-template-columns: minmax(280px, .9fr) minmax(0, 1.1fr); gap: 14px; padding-top: 16px; }
+.create-selected, .create-picker { min-width: 0; padding: 14px; border: 1px solid #bed0d6; border-radius: 5px; background: #fff; }
+.create-selected { background: #f5fbfd; }
+.create-section-title { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+.create-section-title h3 { margin: 0; color: #171717; font-size: 14px; font-weight: 800; }.create-section-title p, .create-sort-note { margin: 4px 0 0; color: #607781; font-size: 11px; line-height: 1.5; }.create-section-title > span { flex: none; padding: 3px 7px; border: 1px solid #a9c8d3; border-radius: 4px; background: #e3f5fb; color: #315461; font-size: 11px; font-weight: 700; }
+.create-video { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 9px; border: 1px solid #d5e2e6; border-radius: 4px; background: #fff; }.create-video + .create-video { margin-top: 7px; }.create-video.conflict { border-color: #bf5656; background: #fff5f4; }
+.create-video-cover { display: grid; flex: none; place-items: center; width: 82px; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid #91a5ad; border-radius: 3px; background: #edf6fa; color: #687b84; font-size: 10px; }.create-video-cover img { width: 100%; height: 100%; object-fit: cover; }
+.create-video-info { display: grid; flex: 1; min-width: 0; gap: 3px; }.create-video-info strong { overflow: hidden; color: #174c60; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }.create-video-info > span { display: -webkit-box; overflow: hidden; color: #171717; font-size: 12px; font-weight: 650; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }.create-video-info small { color: #6c8088; font-size: 10px; }.create-video-info .create-conflict { color: #aa2730; }
+.create-remove, .create-add-button { flex: none; padding: 6px 8px; border: 1px solid #171717; border-radius: 4px; background: #fff; color: #171717; font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }.create-remove { width: 29px; height: 29px; padding: 0; font-size: 18px; }.create-add-button:hover { background: #e1f6ff; }.create-add-button:disabled { border-color: #ccd5d8; color: #8b9ba1; background: #f2f5f6; cursor: not-allowed; }
+.create-config { display: grid; gap: 10px; margin-top: 16px; padding-top: 13px; border-top: 1px solid #cbdce2; }.create-config label { display: grid; gap: 6px; color: #344b55; font-size: 12px; font-weight: 700; }.create-config p { color: #607781; font-size: 11px; line-height: 1.6; }.create-config .create-source-note { color: #735b00; }
+.create-filters { display: grid; grid-template-columns: minmax(125px, .7fr) minmax(0, 1.3fr); gap: 8px; }.create-filters input, .create-filters select, .create-config input, .create-config select { width: 100%; }.create-sort-note { margin: 8px 0; }.create-candidates { max-height: min(46vh, 420px); overflow-y: auto; padding: 2px 3px 3px 0; }.create-empty { padding: 14px 10px; border: 1px dashed #b9cdd4; border-radius: 4px; color: #687d85; background: #fff; font-size: 12px; line-height: 1.6; }
+.create-footer { align-items: center; flex-wrap: wrap; }.create-footer > span { margin-right: auto; color: #526c77; font-size: 11px; }.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+@media (max-width: 700px) { .create-layout { grid-template-columns: minmax(0, 1fr); }.create-candidates { max-height: 250px; }.create-footer > span { width: 100%; }.create-filters { grid-template-columns: minmax(0, 1fr); } }
+.matrix-mode-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 16px; padding: 12px 14px; border: 1px solid #c8dce3; border-radius: 6px; background: #f2faff; }.matrix-mode-row > div:first-child { display: grid; gap: 3px; }.matrix-mode-row strong { color: #171717; font-size: 13px; }.matrix-mode-row span { color: #607881; font-size: 11px; }
+.bulk-toolbar { position: fixed; z-index: 800; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; width: max-content; max-width: calc(100vw - 28px); padding: 10px 12px; border: 2px solid #171717; border-radius: 7px; background: #fff; box-shadow: 4px 4px #171717; }.bulk-toolbar strong { padding: 0 8px; color: #171717; font-size: 12px; }.bulk-toolbar button { padding: 7px 9px; border: 1px solid #171717; border-radius: 4px; background: #e1f6ff; color: #171717; font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }.bulk-toolbar button.bulk-delete { background: #fff0ed; color: #a32630; }.bulk-toolbar button:disabled { opacity: .5; cursor: default; }
+.batch-task-modal { width: min(100%, 800px); }.batch-video-list { display: grid; gap: 14px; margin-top: 16px; }.batch-video { display: grid; gap: 10px; padding: 14px; border: 1px solid #b9cdd5; border-radius: 5px; background: #f8fcfd; }.batch-video > header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }.batch-video > header strong { color: #171717; font-size: 13px; }.batch-video > header p, .batch-status { margin: 5px 0 0; color: #59717b; font-size: 11px; }.batch-video label { display: grid; gap: 5px; color: #40545d; font-size: 12px; }.batch-video textarea, .batch-video input:not([type=checkbox]) { width: 100%; min-width: 0; padding: 8px; border: 1px solid #91a5ad; border-radius: 4px; background: #fff; font: inherit; }.batch-video textarea { resize: vertical; }
+@media (max-width: 600px) { .bulk-toolbar { bottom: 8px; width: calc(100% - 20px); gap: 5px; }.bulk-toolbar button { padding: 6px; }.matrix-mode-row, .matrix-mode-row .matrix-bar-actions { align-items: stretch; flex-direction: column; } }
+.matrix-bar, .matrix-bulk, .matrix-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.matrix-bar { justify-content: space-between; margin: 16px 0 0; padding: 12px 14px; border: 2px solid #171717; border-radius: 6px; background: #e1f6ff; }
+.matrix-bar > div:first-child { display: grid; gap: 3px; }.matrix-bar strong { color: #171717; font-size: 13px; }.matrix-bar span { color: #4d6874; font-size: 11px; }
+.matrix-bar-actions label { display: flex; align-items: center; gap: 7px; color: #425962; font-size: 11px; }.matrix-bar-actions select, .matrix-dialog select, .matrix-dialog input:not([type=checkbox]) { min-height: 38px; min-width: 0; padding: 7px 10px; border: 1px solid #80949c; border-radius: 4px; background: #fff; color: #171717; font: inherit; }
+.matrix-bulk { margin-top: 10px; padding: 10px 12px; border: 1px solid #bad0d8; border-radius: 5px; background: #f3fafc; color: #354d57; font-size: 12px; }.matrix-bulk button, .matrix-group-link, .matrix-back { border: 0; padding: 4px 5px; background: transparent; color: #006e96; font: inherit; font-weight: 700; cursor: pointer; }.matrix-bulk span { margin-left: auto; color: #697e88; font-size: 11px; }.matrix-group-link { max-width: 130px; overflow: hidden; vertical-align: middle; text-overflow: ellipsis; white-space: nowrap; }.matrix-group-link.muted { color: #647982; }
+.matrix-dialog { width: min(100%, 700px); }.matrix-dialog .form-error { margin: 12px 0; }.matrix-dialog-section, .matrix-dialog-fields { margin-top: 16px; }.matrix-dialog-fields { display: grid; gap: 12px; }.matrix-dialog-fields label, .matrix-add > label { display: grid; gap: 6px; color: #364d57; font-size: 12px; font-weight: 700; }.matrix-dialog-fields small { color: #6b7c84; font-weight: 400; line-height: 1.5; }
+.matrix-section-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }.matrix-section-title h3 { margin: 0; color: #171717; font-size: 13px; }.matrix-section-title > span { color: #607881; font-size: 11px; }
+.matrix-list { display: grid; gap: 8px; margin-top: 16px; }.matrix-list-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid #b9ced5; border-radius: 5px; background: #f8fcfd; color: #171717; text-align: left; cursor: pointer; }.matrix-list-item:hover { border-color: #007ca9; background: #eaf8fd; }.matrix-list-item strong, .matrix-list-item small { display: block; }.matrix-list-item small { margin-top: 4px; color: #607881; }
+.matrix-member { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 7px; padding: 10px 12px; border: 1px solid #d5e2e6; border-radius: 5px; background: #fff; }.matrix-member.conflict { border-color: #c35d5d; background: #fff6f5; }.matrix-member > div { display: grid; min-width: 0; gap: 3px; }.matrix-member strong { color: #171717; font-size: 12px; }.matrix-member span { overflow-wrap: anywhere; font-size: 12px; }.matrix-member small { color: #6c8088; }.matrix-member.conflict small { color: #a32630; }.matrix-member button { flex: none; border: 0; padding: 5px; background: transparent; color: #a32630; font: inherit; cursor: pointer; }
+.matrix-existing, .matrix-shared { display: grid; gap: 7px; padding: 12px; border: 1px solid #bcd6df; border-radius: 5px; background: #f0faff; color: #35525e; font-size: 12px; }.matrix-existing span { overflow-wrap: anywhere; }.matrix-shared { grid-template-columns: 1fr auto; align-items: center; margin-top: 16px; }.matrix-shared p { margin-top: 4px; color: #597580; }.matrix-shared ul { grid-column: 1 / -1; margin: 0; padding-left: 20px; line-height: 1.7; }
+.matrix-add { margin-top: 14px; padding: 12px; border: 1px solid #cbdce2; border-radius: 5px; }.matrix-add summary { color: #006e96; font-size: 12px; font-weight: 750; cursor: pointer; }.matrix-add > label { margin-top: 12px; }.matrix-candidates { display: grid; gap: 4px; max-height: 230px; overflow-y: auto; margin: 10px 0; }.matrix-candidate { display: flex; gap: 8px; padding: 8px; color: #354d57; font-size: 12px; }.matrix-candidate input { flex: none; accent-color: #007ca9; }.matrix-candidate small { display: block; margin-top: 3px; color: #72858d; }.matrix-empty { padding: 12px; color: #72858d; font-size: 12px; }.matrix-footer, .matrix-manage-footer { margin-top: 18px; }.matrix-manage-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 14px; border-top: 1px solid #dbe6e9; color: #72858d; font-size: 11px; }.matrix-warning { padding: 10px; border: 1px solid #d9c64a; border-radius: 4px; background: #fffbdc; color: #5c5100; font-size: 12px; line-height: 1.6; }
+@media (max-width: 600px) { .matrix-bar, .matrix-bar-actions { align-items: stretch; flex-direction: column; }.matrix-bulk span { width: 100%; margin-left: 0; }.matrix-shared { grid-template-columns: 1fr; }.matrix-shared ul { grid-column: auto; } }
 .matrix-tools { margin: 22px 0 8px; padding: 20px; border: 1px solid #e7eff2; border-radius: 12px; background: linear-gradient(135deg, #f9feff, #fff 62%); }
 .matrix-summary { display: flex; justify-content: space-between; align-items: center; gap: 12px; cursor: pointer; list-style: none; }.matrix-summary::-webkit-details-marker { display: none; }
 .matrix-summary-title { display: flex; align-items: center; gap: 12px; min-width: 0; }.matrix-summary-title strong, .matrix-summary-title small { display: block; }.matrix-summary-title strong { color: #484d5a; font-size: 13px; }.matrix-summary-title small { margin-top: 5px; color: #9da3af; font-size: 11px; }
