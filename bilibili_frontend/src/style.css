@@ -324,6 +324,16 @@ svg.icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentCol
 .pan-links li strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 800; }
 .pan-links li .mini-button { margin-left: auto; }
 .pan-links li .mini-button + .mini-button { margin-left: 0; }
+.pan-links li { flex-wrap: wrap; gap: 12px; padding: 12px; background: #f8fafb; }
+.pan-links .download-address-button { display: inline-flex; align-items: center; justify-content: center; flex: 1 1 180px; min-height: 44px; padding: 10px 20px; font-size: 14px; font-weight: 900; }
+.pan-links .extraction-code { display: flex; align-items: center; justify-content: space-between; flex: 0 1 auto; min-width: 110px; max-width: 100%; gap: 12px; padding: 9px 12px; min-height: 44px; border: 1px solid #cbd5df; border-radius: 6px; background: #fff; }
+.pan-links .extraction-code-label { flex: none; color: var(--muted); font-size: 11px; }
+.pan-links .extraction-code-value { min-width: 0; white-space: normal; overflow: visible; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; font-weight: 700; }
+@media (max-width: 440px) {
+  .pan-links li { gap: 10px; padding: 10px; }
+  .pan-links .download-address-button { flex-basis: 100%; }
+  .pan-links .extraction-code { flex: 1 1 100%; }
+}
 .rank-list { list-style: none; padding: 0; margin: 15px 0 24px; }
 .rank-list li { display: flex; align-items: center; gap: 13px; padding: 17px 0; border-bottom: 2px solid var(--ink); }
 .rank-number { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border: 2px solid var(--ink); background: #fff; font-size: 15px; font-weight: 900; }

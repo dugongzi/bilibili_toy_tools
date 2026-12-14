@@ -136,7 +136,7 @@ function addTask(kind: VideoTask['kind']) {
   if (kind === 'qwen-office') {
     draftTasks.value.push({ kind, title: '千问办公', intro: '', skillName: '', skillDescription: '', instruction: '' })
   } else {
-    draftTasks.value.push({ kind, title: '', description: '', links: [{ label: '', url: '', code: '' }] })
+    draftTasks.value.push({ kind, title: '网盘资料', description: '', links: [{ label: '下载地址', url: '', code: '' }] })
   }
 }
 
@@ -182,16 +182,17 @@ async function saveEditor() {
         }
       } else {
         task.description = task.description.trim()
-        if (!task.title || !task.description || !task.links.length) {
-          editorError.value = `第 ${index + 1} 个任务需要标题、描述和至少一个网盘链接。`
+        task.title = task.title.trim() || '网盘资料'
+        if (!task.description || !task.links.length) {
+          editorError.value = `第 ${index + 1} 个任务需要资料描述和至少一个下载地址。`
           return
         }
         for (const [linkIndex, link] of task.links.entries()) {
-          link.label = link.label.trim()
+          link.label = link.label.trim() || '下载地址'
           link.url = link.url.trim()
           link.code = link.code.trim()
-          if (!link.label || !isHttpUrl(link.url)) {
-            editorError.value = `第 ${index + 1} 个任务的第 ${linkIndex + 1} 个链接需要名称和有效的 http/https URL。`
+          if (!isHttpUrl(link.url)) {
+            editorError.value = `第 ${index + 1} 个任务的第 ${linkIndex + 1} 个下载地址需要有效的 http/https URL。`
             return
           }
         }
@@ -420,7 +421,7 @@ onBeforeUnmount(() => {
           <p v-if="!selectedVideo.tasks.length" class="no-tasks">该视频暂未配置任务。</p>
           <article v-for="(task, index) in selectedVideo.tasks" :key="index" class="task-detail">
             <span class="task-tag">{{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</span>
-            <h3>{{ task.title }}</h3>
+            <h3 v-if="task.kind === 'qwen-office'">{{ task.title }}</h3>
             <template v-if="task.kind === 'qwen-office'">
               <h4>执行指引</h4>
               <pre>{{ task.instruction }}</pre>
@@ -429,7 +430,6 @@ onBeforeUnmount(() => {
               <p>{{ task.description }}</p>
               <p class="demo-note">链接和提取码由数据提供者填写。</p>
               <div v-for="(link, linkIndex) in task.links" :key="linkIndex" class="drive-link">
-                <strong>{{ link.label }}</strong>
                 <a :href="link.url" target="_blank" rel="noopener noreferrer">{{ link.url }}</a>
                 <span>提取码：{{ link.code || '无' }}</span>
               </div>
@@ -465,16 +465,14 @@ onBeforeUnmount(() => {
                   <label>执行指引<textarea v-model="task.instruction" rows="5" required></textarea></label>
                 </template>
                 <template v-else>
-                  <label>任务标题<input v-model="task.title" required></label>
                   <label>资料描述<textarea v-model="task.description" rows="3" required></textarea></label>
                   <fieldset v-for="(link, linkIndex) in task.links" :key="linkIndex" class="link-editor">
-                    <legend>网盘链接 {{ linkIndex + 1 }}</legend>
-                    <label>链接名称<input v-model="link.label" required></label>
+                    <legend>下载地址 {{ linkIndex + 1 }}</legend>
                     <label>URL<input v-model="link.url" type="url" placeholder="https://" required></label>
                     <label>提取码（选填）<input v-model="link.code"></label>
                     <button class="danger-button" type="button" @click="task.links.splice(linkIndex, 1)">删除链接</button>
                   </fieldset>
-                  <button class="secondary-button" type="button" @click="task.links.push({ label: '', url: '', code: '' })">添加网盘链接</button>
+                  <button class="secondary-button" type="button" @click="task.links.push({ label: '下载地址', url: '', code: '' })">添加下载地址</button>
                 </template>
               </fieldset>
               <div class="task-add-actions"><button class="secondary-button" type="button" @click="addTask('qwen-office')">添加千问办公 Skill</button><button class="secondary-button" type="button" @click="addTask('cloud-drive')">添加网盘分享</button></div>

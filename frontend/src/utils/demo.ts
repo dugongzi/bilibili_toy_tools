@@ -113,6 +113,6 @@ export async function replaceWorkTasks(video: DemoVideo, tasks: VideoTask[]) {
   const taskVersions = Object.fromEntries(video.tasks.map(task => [task.id!, task.version!]))
   const body = tasks.map((task, position) => task.kind === 'qwen-office'
     ? { kind: 'qwen_office', title: task.title, intro: task.intro, instruction: task.instruction, skill_name: task.skillName, skill_description: task.skillDescription, position, links: [] }
-    : { kind: 'cloud_drive', title: task.title, description: task.description, position, links: task.links.map((link, index) => ({ ...link, position: index })) })
+    : { kind: 'cloud_drive', title: task.title.trim() || '网盘资料', description: task.description, position, links: task.links.map((link, index) => ({ ...link, label: link.label.trim() || '下载地址', position: index })) })
   await request(`/work/videos/${video.id}/tasks`, 'PUT', { version: video.version, task_versions: taskVersions, tasks: body })
 }

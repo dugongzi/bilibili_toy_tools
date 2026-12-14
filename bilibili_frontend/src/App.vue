@@ -1017,17 +1017,23 @@ onBeforeUnmount(() => {
           <button class="button" :disabled="claiming || downloading !== null" @click="claim = null; unlocked = {}; claimResource(true)">重新检测并领取</button>
           <div class="task-list">
             <article v-for="task in claim.tasks" :key="task.id" class="task-block">
-              <h3 class="task-head">{{ task.title }}</h3>
-              <p class="task-intro">{{ task.intro }}</p>
+              <h3 v-if="task.kind !== 'cloud_drive'" class="task-head">{{ task.title }}</h3>
+              <p v-if="task.kind !== 'cloud_drive' && task.intro" class="task-intro">{{ task.intro }}</p>
               <template v-if="task.kind === 'cloud_drive'">
                 <p class="task-intro">{{ task.description }}</p>
                 <div class="pan-links">
                   <ul>
-                    <li v-for="link in task.links" :key="link.id"><strong>{{ link.label }}</strong><span
-                        v-if="link.code">提取码 {{ link.code }}</span><a v-if="safeLink(link.url)" class="mini-button"
-                                                                         :href="safeLink(link.url)" target="_blank"
-                                                                         rel="noopener noreferrer" @click="track('download_click', selected.id)">打开网盘</a><span
-                        v-else>链接无效</span></li>
+                    <li v-for="link in task.links" :key="link.id"><a v-if="safeLink(link.url)"
+                                                                     class="button primary download-address-button"
+                                                                     :href="safeLink(link.url)" target="_blank"
+                                                                     rel="noopener noreferrer"
+                                                                     @click="track('download_click', selected.id)">打开下载地址</a><span
+                        v-else>链接无效</span>
+                      <div v-if="link.code" class="extraction-code"><span
+                          class="extraction-code-label">提取码</span><strong class="extraction-code-value">{{
+                          link.code
+                        }}</strong></div>
+                    </li>
                   </ul>
                 </div>
               </template>
