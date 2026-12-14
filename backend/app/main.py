@@ -20,7 +20,7 @@ from app.api.growth_routes import router as growth_router
 from app.auth import bootstrap_admin
 from app.config import settings
 from app.db import engine
-from app.services import bili_service, proxy_pool, runtime_logs
+from app.services import auto_sync, bili_service, proxy_pool, runtime_logs
 
 
 def selector_loop_factory():
@@ -35,10 +35,14 @@ async def lifespan(app):
         runtime_logs.log_event(logging.ERROR, 'startup_failed', exc)
         raise
     proxy_pool.start()
+    proxy_runtime = await proxy_pool.load_runtime_settings()
+    bili_service.apply_concurrency(proxy_runtime)
+    auto_sync.start()
     runtime_logs.log_event(logging.INFO, 'startup')
     try:
         yield
     finally:
+        await auto_sync.stop()
         await proxy_pool.stop()
         await bili_service.close_bili_client()
         await engine.dispose()

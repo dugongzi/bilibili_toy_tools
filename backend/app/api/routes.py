@@ -1,12 +1,14 @@
 import asyncio
+from copy import deepcopy
 import json
 import logging
 import secrets
 from contextlib import suppress
 from datetime import timedelta
 from ipaddress import ip_address
+from time import monotonic
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from anyio import CancelScope
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,13 +16,13 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from app.db import SessionLocal
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from app.auth import Actor, Admin, COOKIE, DB, check_password, current_user, hash_password, token_hash
 from app.config import settings
-from app.models import ProxyConfig, ProxyEndpoint, ProxySubscription
+from app.models import AutoSyncConfig, AutoSyncCycle, AutoSyncRun, AutoSyncTask, ManualSyncTask, ProxyConfig, ProxyEndpoint, ProxySubscription
 from app.models import MatrixGroup
 from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, QwenConfig, Session, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
 from app.schemas import MatrixCreate, MatrixMembers
@@ -33,6 +35,183 @@ router = APIRouter()
 Space = Literal['work', 'benchmark']
 Page = Annotated[int, Query(ge=1)]
 Size = Annotated[int, Query(ge=1, le=100)]
+
+
+class AutoSyncPayload(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    enabled: bool
+    account_interval_hours: int = Field(ge=1, le=168, strict=True)
+    video_interval_hours: int = Field(ge=1, le=720, strict=True)
+    spacing_seconds: int = Field(ge=10, le=3600, strict=True)
+    latest_limit: int = Field(ge=1, le=20, strict=True)
+    existing_limit: int = Field(ge=0, le=2147483647, strict=True)
+
+
+@router.get('/api/system/auto-sync')
+async def get_auto_sync(actor: Admin, db: DB, page: Page = 1, page_size: Size = 20):
+    from app.services import auto_sync
+    config = await db.get(AutoSyncConfig, 1)
+    total = await db.scalar(select(func.count()).select_from(AutoSyncRun))
+    runs = (await db.scalars(select(AutoSyncRun).order_by(AutoSyncRun.created_at.desc(), AutoSyncRun.id.desc())
+                             .offset((page - 1) * page_size).limit(page_size))).all()
+    return {'config': auto_sync.public_config(config), 'runs': [encode(row) for row in runs],
+            'total': total, 'page': page, 'page_size': page_size}
+
+
+@router.get('/api/system/auto-sync/cycle')
+async def get_auto_sync_cycle(actor: Admin, db: DB, page: Page = 1, page_size: Size = 20, all_tasks: bool = False):
+    cycle = await db.scalar(select(AutoSyncCycle).order_by(AutoSyncCycle.created_at.desc(), AutoSyncCycle.id.desc()).limit(1))
+    if not cycle:
+        return {'cycle': None, 'items': [], 'counts': {}, 'total': 0, 'page': page, 'page_size': page_size}
+    counts = dict((await db.execute(select(AutoSyncTask.status, func.count()).where(AutoSyncTask.cycle_id == cycle.id)
+                                   .group_by(AutoSyncTask.status))).all())
+    statement = select(AutoSyncTask).where(AutoSyncTask.cycle_id == cycle.id).order_by(AutoSyncTask.position)
+    if not all_tasks:
+        statement = statement.offset((page - 1) * page_size).limit(page_size)
+    tasks = (await db.scalars(statement)).all()
+    return {'cycle': encode(cycle), 'items': [encode(task) for task in tasks], 'counts': counts,
+            'total': sum(counts.values()), 'page': page, 'page_size': page_size}
+
+
+@router.get('/api/system/auto-sync/accounts')
+async def get_auto_sync_accounts(actor: Admin, db: DB):
+    config = await db.get(AutoSyncConfig, 1)
+    interval = timedelta(hours=config.account_interval_hours if config else 12)
+    cycle = await db.scalar(select(AutoSyncCycle).order_by(AutoSyncCycle.created_at.desc(), AutoSyncCycle.id.desc()).limit(1))
+    ranked = select(AutoSyncTask.id, func.row_number().over(
+        partition_by=(AutoSyncTask.space, AutoSyncTask.creator_id),
+        order_by=(AutoSyncTask.created_at.desc(), AutoSyncTask.id.desc())).label('rank')).subquery()
+    latest_tasks = (await db.scalars(select(AutoSyncTask).where(
+        AutoSyncTask.id.in_(select(ranked.c.id).where(ranked.c.rank == 1))))).all()
+    task_map = {(task.space, task.creator_id): task for task in latest_tasks}
+    manual_ranked = select(ManualSyncTask.id, func.row_number().over(
+        partition_by=(ManualSyncTask.space, ManualSyncTask.creator_id),
+        order_by=(ManualSyncTask.created_at.desc(), ManualSyncTask.id.desc())).label('rank')).subquery()
+    manual_tasks = (await db.scalars(select(ManualSyncTask).where(
+        ManualSyncTask.id.in_(select(manual_ranked.c.id).where(manual_ranked.c.rank == 1))))).all()
+    manual_map = {(task.space, task.creator_id): task for task in manual_tasks}
+    work_counts = dict((await db.execute(select(WorkVideo.creator_id, func.count()).group_by(WorkVideo.creator_id))).all())
+    benchmark_counts = dict((await db.execute(select(BenchmarkVideo.creator_id, func.count()).group_by(BenchmarkVideo.creator_id))).all())
+    work_rows = (await db.execute(select(WorkCreator, User.name).join(User, User.id == WorkCreator.user_id)
+                                  .where(User.enabled.is_(True)))).all()
+    benchmark_rows = (await db.scalars(select(BenchmarkCreator))).all()
+    accounts = []
+    for space, creator, owner_name, counts in [
+        *(('work', row, name, work_counts) for row, name in work_rows),
+        *(('benchmark', row, None, benchmark_counts) for row in benchmark_rows),
+    ]:
+        task = task_map.get((space, creator.id))
+        manual = manual_map.get((space, creator.id))
+        in_cycle = bool(task and cycle and task.cycle_id == cycle.id)
+        accounts.append({'id': str(creator.id), 'space': space, 'creator_uid': creator.uid,
+                         'creator_name': creator.name, 'owner_id': creator.user_id if space == 'work' else None,
+                         'owner_name': owner_name, 'video_count': counts.get(creator.id, 0),
+                         'profile_synced_at': creator.profile_synced_at, 'videos_synced_at': creator.videos_synced_at,
+                         'next_due_at': creator.auto_sync_attempt_at + interval if creator.auto_sync_attempt_at else None,
+                         'status': task.status if in_cycle else 'waiting',
+                         'position': task.position if in_cycle else None,
+                         'cycle_id': str(task.cycle_id) if in_cycle else None,
+                         'details': task.details if task else {},
+                         'manual': encode(manual) if manual else None,
+                         'task_updated_at': task.updated_at if task else None,
+                         'last_status': task.status if task else None,
+                         'last_finished_at': task.finished_at if task else None})
+    accounts.sort(key=lambda item: (item['position'] is None, item['position'] if item['position'] is not None else 0,
+                                    item['space'], item['creator_name'], item['id']))
+    return {'items': accounts}
+
+
+class ManualSyncPayload(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    scope: Literal['all', 'profile', 'latest', 'history']
+
+
+@router.post('/api/system/auto-sync/reset')
+async def reset_auto_sync(actor: Admin, db: DB):
+    from app.services import auto_sync
+    await auto_sync.lock(db)
+    config = await db.get(AutoSyncConfig, 1)
+    if not config:
+        config = AutoSyncConfig(id=1)
+        db.add(config)
+        await db.flush()
+    now = utcnow()
+    work_ids = (await db.execute(update(WorkCreator).values(auto_sync_attempt_at=now).returning(WorkCreator.id))).scalars().all()
+    benchmark_ids = (await db.execute(update(BenchmarkCreator).values(auto_sync_attempt_at=now).returning(BenchmarkCreator.id))).scalars().all()
+    cycles = (await db.scalars(select(AutoSyncCycle).where(AutoSyncCycle.status == 'running'))).all()
+    skipped = 0
+    for cycle in cycles:
+        tasks = (await db.scalars(select(AutoSyncTask).where(AutoSyncTask.cycle_id == cycle.id,
+                                                             AutoSyncTask.status == 'pending'))).all()
+        for task in tasks:
+            task.status, task.finished_at = 'skipped', now
+            task.details = {'errors': [{'step': 'scheduler', 'message': '管理员重置同步时间，本轮等待任务已跳过'}]}
+        skipped += len(tasks)
+        await db.flush()
+        running = await db.scalar(select(AutoSyncTask.id).where(AutoSyncTask.cycle_id == cycle.id,
+                                                                 AutoSyncTask.status == 'running').limit(1))
+        if not running:
+            cycle.status, cycle.finished_at = 'finished', now
+    config.next_run = now + timedelta(seconds=config.spacing_seconds)
+    await db.commit()
+    logging.getLogger('app.runtime').info('定期同步时间已重置 admin=%s at=%s work=%s benchmark=%s skipped=%s',
+                                         actor.id, now.isoformat(), len(work_ids), len(benchmark_ids), skipped)
+    return {'reset_at': now, 'next_due_at': now + timedelta(hours=config.account_interval_hours),
+            'work_count': len(work_ids), 'benchmark_count': len(benchmark_ids), 'skipped_count': skipped}
+
+
+@router.post('/api/system/auto-sync/accounts/{space}/{identity}/run', status_code=202)
+async def enqueue_manual_sync(space: Space, identity: UUID, payload: ManualSyncPayload, actor: Admin, db: DB):
+    from app.services import auto_sync
+    await auto_sync.lock(db)
+    config = await db.get(AutoSyncConfig, 1)
+    if not config:
+        config = AutoSyncConfig(id=1)
+        db.add(config)
+        await db.flush()
+    creator = await db.get(WorkCreator if space == 'work' else BenchmarkCreator, identity)
+    if not creator:
+        raise HTTPException(404, '账号不存在')
+    owner = await db.get(User, creator.user_id) if space == 'work' else None
+    if space == 'work' and (not owner or not owner.enabled):
+        raise HTTPException(409, '账号所属用户已停用')
+    if payload.scope == 'history' and config.existing_limit == 0:
+        raise HTTPException(409, '历史视频数量为 0，请先在设置中调整')
+    existing = await db.scalar(select(ManualSyncTask).where(ManualSyncTask.space == space,
+        ManualSyncTask.creator_id == identity, ManualSyncTask.status.in_(('pending', 'running'))).limit(1))
+    if existing:
+        raise HTTPException(409, '该账号已有手动同步任务正在排队或执行')
+    task = ManualSyncTask(space=space, creator_id=creator.id, creator_uid=creator.uid, creator_name=creator.name,
+                          owner_id=creator.user_id if owner else None, owner_name=owner.name if owner else None,
+                          requested_by=actor.id, requested_by_name=actor.name, scope=payload.scope,
+                          status='pending', details={'source': 'manual', 'scope': payload.scope})
+    db.add(task)
+    await db.flush()
+    result = encode(task)
+    await db.commit()
+    logging.getLogger('app.runtime').info('手动同步已排队 admin=%s space=%s uid=%s scope=%s task=%s',
+                                         actor.id, space, creator.uid, payload.scope, task.id)
+    return result
+
+
+@router.put('/api/system/auto-sync')
+async def put_auto_sync(payload: AutoSyncPayload, actor: Admin, db: DB):
+    from app.services import auto_sync
+    await auto_sync.lock(db)
+    config = await db.get(AutoSyncConfig, 1)
+    if not config:
+        config = AutoSyncConfig(id=1)
+        db.add(config)
+    was_enabled = bool(config.enabled)
+    for name, value in payload.model_dump().items():
+        setattr(config, name, value)
+    if was_enabled and not config.enabled:
+        config.generation = (config.generation or 0) + 1
+    if config.enabled and not was_enabled:
+        config.next_run = None
+    await db.commit()
+    logging.getLogger('app.runtime').info('定期同步配置已更新 admin=%s settings=%s', actor.id, payload.model_dump())
+    return auto_sync.public_config(config)
 
 
 def encode(row):
@@ -157,6 +336,11 @@ class ProxyConfigPayload(BaseModel):
     enabled: bool
     scheduled: bool
     interval_minutes: int = Field(ge=5, le=1440, strict=True)
+    proxy_parallel: int = Field(default=3, ge=1, strict=True)
+    proxy_global_slots: int = Field(default=12, ge=1, strict=True)
+    yt_dlp_workers: int = Field(default=3, ge=1, strict=True)
+    measurement_concurrency: int = Field(default=20, ge=1, strict=True)
+    subscription_fetch_count: int = Field(default=20, ge=1, le=20, strict=True)
 
 
 class ProxyEnabledPayload(BaseModel):
@@ -184,18 +368,32 @@ async def save_proxy_config(payload: ProxyConfigPayload, actor: Admin, db: DB):
         config = ProxyConfig(id=1, last_route='')
         db.add(config)
     config.enabled, config.scheduled, config.interval_minutes = payload.enabled, payload.scheduled, payload.interval_minutes
+    for name in ('proxy_parallel', 'proxy_global_slots', 'yt_dlp_workers', 'measurement_concurrency', 'subscription_fetch_count'):
+        setattr(config, name, getattr(payload, name))
     config.next_check = None
     await db.commit()
+    proxy_pool.apply_measurement_concurrency(config.measurement_concurrency)
+    proxy_pool.apply_subscription_fetch_count(config.subscription_fetch_count)
+    bili_service.apply_concurrency(proxy_pool.public_config(config))
     await bili_service.invalidate_proxy_clients()
     return proxy_pool.public_config(config)
 
 
-@router.post('/api/system/proxies/import')
-async def import_proxies(payload: ProxyImportPayload, actor: Admin, db: DB):
+_proxy_import_jobs = {}
+_proxy_import_tasks = set()
+
+
+async def _import_proxy_entries(text: str, db, job_id: str | None = None):
     from app.services import proxy_pool
-    lines = [(index, line.strip()) for index, line in enumerate(payload.text.splitlines(), 1) if line.strip()]
+    lines = [(index, line.strip()) for index, line in enumerate(text.splitlines(), 1) if line.strip()]
     if len(lines) > 1000:
         raise HTTPException(422, '每次最多导入 1000 条')
+
+    def update_job(**values):
+        if job_id and job_id in _proxy_import_jobs:
+            _proxy_import_jobs[job_id].update(values)
+
+    update_job(stage='preparing', done=0, total=len(lines))
     await proxy_pool.lock(db)
     existing_count = (await db.scalar(select(func.count()).select_from(ProxyEndpoint))) + (await db.scalar(select(func.count()).select_from(ProxySubscription)))
     if not proxy_pool.key_path().exists() and existing_count:
@@ -212,32 +410,109 @@ async def import_proxies(payload: ProxyImportPayload, actor: Admin, db: DB):
     existing_fingerprints = set((await db.scalars(select(ProxyEndpoint.fingerprint).where(
         ProxyEndpoint.fingerprint.in_(fingerprints.values())))).all())
     await db.commit()
-    measurements = await proxy_pool.measure_many(value for value, fp in fingerprints.items()
-                                                  if fp not in existing_fingerprints)
+    to_measure = [value for value, fp in fingerprints.items() if fp not in existing_fingerprints]
+    update_job(stage='testing', done=0, total=len(to_measure))
+    measurements = await proxy_pool.measure_many_with_fallback(
+        to_measure,
+        progress=lambda done, total: update_job(stage='testing', done=done, total=total),
+    )
     await proxy_pool.lock(db)
     results = []
+    counts = {'imported': 0, 'duplicate': 0, 'failed': 0, 'invalid': 0}
+    update_job(stage='saving', done=0, total=len(lines), **counts)
     for index, value, display in parsed:
         if value is None:
             results.append({'line': index, 'status': 'invalid', 'message': '格式无效'})
-            continue
-        fingerprint = fingerprints[value]
-        existing = await db.scalar(select(ProxyEndpoint).where(ProxyEndpoint.fingerprint == fingerprint))
-        if existing:
-            existing.manual = True
-            results.append({'line': index, 'status': 'duplicate', 'display': display})
-            continue
-        measurement = measurements.get(value)
-        if not measurement or measurement[0] != 'ok':
-            results.append({'line': index, 'status': 'failed', 'display': display,
-                            'message': measurement[2] if measurement else '代理已更改，请重新导入'})
-            continue
-        db.add(ProxyEndpoint(fingerprint=fingerprint, display=display,
-                             encrypted_url=encryptor.encrypt(value.encode()).decode(),
-                             enabled=True, status='ok', latency_ms=measurement[1], rank_latency_ms=measurement[1], checked_at=utcnow(), error=''))
-        await db.flush()
-        results.append({'line': index, 'status': 'imported', 'display': display})
+            counts['invalid'] += 1
+        else:
+            original_fingerprint = fingerprints[value]
+            existing = await db.scalar(select(ProxyEndpoint).where(ProxyEndpoint.fingerprint == original_fingerprint))
+            if existing:
+                existing.manual = True
+                results.append({'line': index, 'status': 'duplicate', 'display': display})
+                counts['duplicate'] += 1
+            else:
+                checked = measurements.get(value)
+                if not checked or checked[2][0] != 'ok':
+                    measurement = checked[2] if checked else None
+                    results.append({'line': index, 'status': 'failed', 'display': display,
+                                    'message': measurement[2] if measurement else '代理已更改，请重新导入'})
+                    counts['failed'] += 1
+                else:
+                    working_value, working_display, measurement = checked
+                    working_fingerprint = proxy_pool.fingerprint(working_value)
+                    existing_working = await db.scalar(select(ProxyEndpoint).where(
+                        ProxyEndpoint.fingerprint == working_fingerprint).with_for_update())
+                    if existing_working:
+                        existing_working.manual = True
+                        results.append({'line': index, 'status': 'duplicate', 'display': working_display})
+                        counts['duplicate'] += 1
+                    else:
+                        db.add(ProxyEndpoint(fingerprint=working_fingerprint, display=working_display,
+                                             encrypted_url=encryptor.encrypt(working_value.encode()).decode(),
+                                             enabled=True, status='ok', latency_ms=measurement[1], rank_latency_ms=measurement[1], checked_at=utcnow(), error=''))
+                        await db.flush()
+                        results.append({'line': index, 'status': 'imported', 'display': working_display})
+                        counts['imported'] += 1
+        update_job(stage='saving', done=len(results), total=len(lines), **counts)
     await db.commit()
     return {'results': results}
+
+
+async def _run_proxy_import_job(identity: str, text: str):
+    from app.services import proxy_pool
+    try:
+        async with proxy_pool.SessionLocal() as db:
+            result = await _import_proxy_entries(text, db, identity)
+        if identity in _proxy_import_jobs:
+            _proxy_import_jobs[identity].update(stage='complete', status='complete', done=len(result['results']),
+                                                results=result['results'])
+    except HTTPException as exc:
+        if identity in _proxy_import_jobs:
+            _proxy_import_jobs[identity].update(stage='complete', status='failed', error=str(exc.detail))
+    except Exception:
+        logging.getLogger('app.runtime').exception('代理批量导入后台任务失败')
+        if identity in _proxy_import_jobs:
+            _proxy_import_jobs[identity].update(stage='complete', status='failed', error='导入任务失败，请检查后端日志')
+
+
+async def _start_proxy_import_job(text: str):
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) > 1000:
+        raise HTTPException(422, '每次最多导入 1000 条')
+    now = monotonic()
+    for identity, job in list(_proxy_import_jobs.items()):
+        if job['status'] != 'running' and now - job['created_at'] > 3600:
+            _proxy_import_jobs.pop(identity, None)
+    identity = str(uuid4())
+    _proxy_import_jobs[identity] = {
+        'id': identity, 'status': 'running', 'stage': 'queued', 'done': 0, 'total': len(lines),
+        'imported': 0, 'duplicate': 0, 'failed': 0, 'invalid': 0, 'results': [], 'created_at': now,
+    }
+    task = asyncio.create_task(_run_proxy_import_job(identity, text))
+    _proxy_import_tasks.add(task)
+    task.add_done_callback(_proxy_import_tasks.discard)
+    return identity
+
+
+@router.post('/api/system/proxies/import')
+async def import_proxies(payload: ProxyImportPayload, actor: Admin, db: DB, background: bool = False):
+    if background:
+        identity = await _start_proxy_import_job(payload.text)
+        return JSONResponse({'id': identity}, status_code=202)
+    return await _import_proxy_entries(payload.text, db)
+
+
+@router.get('/api/system/proxies/import/{identity}')
+async def proxy_import_status(identity: UUID, actor: Admin):
+    job = _proxy_import_jobs.get(str(identity))
+    if not job:
+        raise HTTPException(404, '导入任务不存在或已过期')
+    snapshot = deepcopy(job)
+    snapshot.pop('created_at', None)
+    if snapshot['status'] == 'running':
+        snapshot['results'] = []
+    return snapshot
 
 
 class SubscriptionCreatePayload(BaseModel):
@@ -480,6 +755,10 @@ async def creators(space: Space, actor: Actor, db: DB, page: Page = 1, page_size
 
 @router.post('/api/{space}/creators')
 async def create_creator(space: Space, payload: CreatorInput, actor: Actor, db: DB):
+    return await _create_creator(space, payload, actor, db)
+
+
+async def _create_creator(space, payload, actor, db, synced=False):
     model = WorkCreator if space == 'work' else BenchmarkCreator
     await import_lock(db, f'{space}:creator:{actor.id if space == "work" else "shared"}:{payload.uid}')
     statement = select(model).where(model.uid == payload.uid)
@@ -490,6 +769,8 @@ async def create_creator(space: Space, payload: CreatorInput, actor: Actor, db: 
     if existing:
         return encode(existing)
     row = model(**payload.model_dump(exclude={'category_ids'}))
+    if synced:
+        row.profile_synced_at = utcnow()
     if space == 'work':
         row.user_id = actor.id
     else:
@@ -504,6 +785,10 @@ async def create_creator(space: Space, payload: CreatorInput, actor: Actor, db: 
 async def import_creator(space: Space, payload: CreatorImport, actor: Actor, db: DB):
     if payload.uid.startswith(('http://', 'https://')):
         payload.uid = await bili_service.resolve_creator_uid(payload.uid)
+    if payload.uid.isdecimal():
+        payload.uid = str(int(payload.uid))
+        if payload.uid == '0':
+            raise HTTPException(422, 'B 站 UID 无效')
     model = WorkCreator if space == 'work' else BenchmarkCreator
     statement = select(model).where(model.uid == payload.uid)
     if space == 'work':
@@ -512,7 +797,7 @@ async def import_creator(space: Space, payload: CreatorImport, actor: Actor, db:
     if existing:
         return encode(existing)
     profile = await bili_service.read_creator(payload.uid)
-    return await create_creator(space, profile, actor, db)
+    return await _create_creator(space, profile, actor, db, synced=True)
 
 
 @router.post('/api/{space}/creators/{identity}/refresh')
@@ -530,6 +815,7 @@ async def refresh_creator(space: Space, identity: UUID, payload: CreatorRefresh,
     version_check(row, version)
     for key, value in profile.model_dump(exclude={'uid', 'category_ids'}).items():
         setattr(row, key, value)
+    row.profile_synced_at = utcnow()
     if space == 'benchmark':
         row.updated_by, row.updated_by_name = actor.id, actor.name
     row.version += 1
@@ -619,13 +905,15 @@ async def write_synced_videos(space, identity, version, request, db, videos):
                 raise HTTPException(409, '视频已关联其他账号')
             for key, value in values.items():
                 setattr(existing, key, value)
+            existing.metadata_synced_at = utcnow()
             existing.version += 1
         else:
             if space == 'work':
                 values['user_id'] = actor.id
-            db.add(model(**values))
+            db.add(model(**values, metadata_synced_at=utcnow()))
     if videos and not row.avatar_url:
         row.avatar_url = videos[0].owner_avatar_url
+    row.videos_synced_at = utcnow()
     if space == 'benchmark':
         row.updated_by, row.updated_by_name = actor.id, actor.name
     row.version += 1
@@ -864,6 +1152,10 @@ async def videos(space: Space, actor: Actor, db: DB, page: Page = 1, page_size: 
 
 @router.post('/api/{space}/videos')
 async def create_video(space: Space, payload: VideoInput, actor: Actor, db: DB):
+    return await _create_video(space, payload, actor, db)
+
+
+async def _create_video(space, payload, actor, db, synced=False):
     model = WorkVideo if space == 'work' else BenchmarkVideo
     await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, payload.creator_id, actor, True)
     linked_categories = await categories_for(db, payload.category_ids, space, 'video', actor)
@@ -880,6 +1172,8 @@ async def create_video(space: Space, payload: VideoInput, actor: Actor, db: DB):
     if space == 'work':
         values['user_id'] = actor.id
     row = model(**values)
+    if synced:
+        row.metadata_synced_at = utcnow()
     row.categories = linked_categories
     db.add(row)
     return await finish(db, row)
@@ -898,7 +1192,7 @@ async def import_video(space: Space, payload: VideoImport, actor: Actor, db: DB)
             raise HTTPException(409, '该视频已关联其他 UP 主')
         return encode(existing)
     video = await bili_service.read_video(payload.bvid, creator.id, creator.uid)
-    return await create_video(space, video, actor, db)
+    return await _create_video(space, video, actor, db, synced=True)
 
 
 @router.post('/api/benchmark/videos/import-batch')
@@ -909,7 +1203,7 @@ async def import_benchmark_videos_batch(payload: BenchmarkVideoBatchImport, acto
             profile, video = await bili_service.read_video_with_creator(value)
             creator = await db.scalar(select(BenchmarkCreator).where(BenchmarkCreator.uid == profile.uid))
             if creator is None:
-                created = await create_creator('benchmark', profile, actor, db)
+                created = await _create_creator('benchmark', profile, actor, db, synced=True)
                 creator = await db.scalar(select(BenchmarkCreator).where(BenchmarkCreator.uid == created['uid']))
             video.creator_id = creator.id
             existing = await db.scalar(select(BenchmarkVideo).where(BenchmarkVideo.bvid == video.bvid))
@@ -918,7 +1212,7 @@ async def import_benchmark_videos_batch(payload: BenchmarkVideoBatchImport, acto
                     raise HTTPException(409, '该视频已关联其他 UP 主。')
                 results.append({'input': value, 'bvid': video.bvid, 'status': 'exists'})
                 continue
-            await create_video('benchmark', video, actor, db)
+            await _create_video('benchmark', video, actor, db, synced=True)
             results.append({'input': value, 'bvid': video.bvid, 'status': 'imported', 'creator_uid': profile.uid, 'creator_name': profile.name})
         except HTTPException as exc:
             results.append({'input': value, 'status': 'failed', 'error': exc.detail})
@@ -961,8 +1255,10 @@ async def import_work_video_profile(profile, video, actor, db, skip_existing=Fal
         for key, value in profile.model_dump(exclude={'uid', 'name', 'category_ids'}, exclude_unset=True).items():
             setattr(creator, key, value)
         creator.version += 1
+    if 'followers' in profile.model_fields_set:
+        creator.profile_synced_at = utcnow()
     video.creator_id = creator.id
-    result = await create_video('work', video, actor, db)
+    result = await _create_video('work', video, actor, db, synced=True)
     await db.commit()
     return result, True
 

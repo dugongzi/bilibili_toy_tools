@@ -111,8 +111,48 @@ _API = 'https://api.bilibili.com'
 _PROXY_PARALLEL = 3
 _PROXY_BUDGET_SECONDS = 8
 _PROXY_ATTEMPT_SECONDS = 5
-_proxy_slots = asyncio.Semaphore(12)
+class ProxyRequestSlots:
+    def __init__(self, limit=12):
+        self.limit = limit
+        self.active = 0
+        self.condition = asyncio.Condition()
+
+    def resize(self, limit):
+        if self.limit == limit:
+            return
+        self.limit = limit
+        asyncio.create_task(self._notify())
+
+    async def _notify(self):
+        async with self.condition:
+            self.condition.notify_all()
+
+    async def __aenter__(self):
+        async with self.condition:
+            await self.condition.wait_for(lambda: self.active < self.limit)
+            self.active += 1
+
+    async def __aexit__(self, *args):
+        async with self.condition:
+            self.active -= 1
+            self.condition.notify_all()
+
+
+_proxy_slots = ProxyRequestSlots(12)
 _yt_proxy_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix='bili-proxy')
+_yt_proxy_workers = 3
+
+
+def apply_concurrency(config):
+    global _PROXY_PARALLEL, _yt_proxy_executor, _yt_proxy_workers
+    _PROXY_PARALLEL = config['proxy_parallel']
+    _proxy_slots.resize(config['proxy_global_slots'])
+    workers = config['yt_dlp_workers']
+    if workers != _yt_proxy_workers:
+        old = _yt_proxy_executor
+        _yt_proxy_executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='bili-proxy')
+        _yt_proxy_workers = workers
+        old.shutdown(wait=False, cancel_futures=False)
 
 
 async def close_bili_client():
@@ -260,7 +300,7 @@ async def _get_proxy_client(identity, proxy_url):
     async with _lock:
         client = _proxy_clients.get(identity)
         if client is None:
-            client = httpx.AsyncClient(timeout=15, proxy=proxy_url, trust_env=False, headers={
+            client = proxy_pool.async_client(proxy_url, timeout=15, trust_env=False, headers={
                 'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.bilibili.com/',
                 'Origin': 'https://www.bilibili.com', 'Accept': 'application/json, text/plain, */*'})
             _proxy_clients[identity] = client
@@ -461,12 +501,7 @@ async def read_video(bvid, creator_id, uid):
         raise HTTPException(502, 'B 站视频资料不完整') from None
 
 
-async def read_latest_videos(uid, creator_id, progress=None, limit=5):
-    async def report(stage, **values):
-        if progress is not None:
-            await progress({'stage': stage, 'limit': limit, **values})
-
-    await report('list_start', done=0, total=None)
+async def read_latest_video_ids(uid, limit=5):
     started_at = perf_counter()
     logger.info('B 站 UP 视频列表获取开始 uid=%s limit=%s', uid, limit)
     try:
@@ -489,6 +524,7 @@ async def read_latest_videos(uid, creator_id, progress=None, limit=5):
             }
             if proxy_url:
                 options['proxy'] = proxy_url
+                options['nocheckcertificate'] = True
             elif getattr(candidates, 'enabled', False):
                 options['proxy'] = ''
             with LoggedYoutubeDL(options) as downloader:
@@ -552,6 +588,16 @@ async def read_latest_videos(uid, creator_id, progress=None, limit=5):
     unique_bvids = list(dict.fromkeys(bvids))
     logger.info('B 站 UP 视频列表获取成功 uid=%s limit=%s 条数=%s 耗时=%.3f秒',
                 uid, limit, len(unique_bvids), perf_counter() - started_at)
+    return unique_bvids
+
+
+async def read_latest_videos(uid, creator_id, progress=None, limit=5):
+    async def report(stage, **values):
+        if progress is not None:
+            await progress({'stage': stage, 'limit': limit, **values})
+
+    await report('list_start', done=0, total=None)
+    unique_bvids = await read_latest_video_ids(uid, limit)
     total = len(unique_bvids)
     await report('list_done', done=0, total=total)
     videos = []
@@ -592,7 +638,7 @@ async def resolve_video_input(value):
                 for index in range(2):
                     started = perf_counter()
                     try:
-                        async with httpx.AsyncClient(timeout=15, follow_redirects=False, proxy=proxy_url, trust_env=False) as client:
+                        async with proxy_pool.async_client(proxy_url, timeout=15, follow_redirects=False, trust_env=False) as client:
                             response = await runtime_logs.upstream_get(client, value)
                         if response.status_code in (412, 429) or response.status_code >= 500:
                             await proxy_pool.record_usage(identity, (perf_counter() - started) * 1000, False)

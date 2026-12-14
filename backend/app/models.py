@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, JSON, String, Table, Text, Column, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, String, Table, Text, Column, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -38,11 +38,21 @@ class ProxyConfig(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     scheduled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     interval_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    proxy_parallel: Mapped[int] = mapped_column(Integer, default=3, server_default='3', nullable=False)
+    proxy_global_slots: Mapped[int] = mapped_column(Integer, default=12, server_default='12', nullable=False)
+    yt_dlp_workers: Mapped[int] = mapped_column(Integer, default=3, server_default='3', nullable=False)
+    measurement_concurrency: Mapped[int] = mapped_column(Integer, default=20, server_default='20', nullable=False)
+    subscription_fetch_count: Mapped[int] = mapped_column(Integer, default=20, server_default='20', nullable=False)
     next_check: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     next_recovery: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_route: Mapped[str] = mapped_column(String(20), default='', server_default='', nullable=False)
     last_route_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    __table_args__ = (CheckConstraint('id = 1'), CheckConstraint('interval_minutes >= 5 AND interval_minutes <= 1440'))
+    __table_args__ = (CheckConstraint('id = 1'), CheckConstraint('interval_minutes >= 5 AND interval_minutes <= 1440'),
+                      CheckConstraint('proxy_parallel >= 1'),
+                      CheckConstraint('proxy_global_slots >= 1'),
+                      CheckConstraint('yt_dlp_workers >= 1'),
+                      CheckConstraint('measurement_concurrency >= 1'),
+                      CheckConstraint('subscription_fetch_count >= 1 AND subscription_fetch_count <= 20'))
 
 
 class ProxyEndpoint(Identity, Base):
@@ -105,6 +115,10 @@ class Session(Base):
 
 
 class CreatorProfile:
+    history_sync_limit: Mapped[int | None] = mapped_column(Integer)
+    profile_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    videos_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    auto_sync_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     avatar_url: Mapped[str] = mapped_column(String(2048), default='')
     signature: Mapped[str] = mapped_column(Text, default='')
     archive_count: Mapped[int] = mapped_column(BigInteger, default=0)
@@ -165,6 +179,8 @@ class WorkCreator(Identity, Versioned, CreatorProfile, Base):
 
 
 class VideoProfile:
+    metadata_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    auto_sync_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cover_url: Mapped[str] = mapped_column(String(2048), default='')
     description: Mapped[str] = mapped_column(Text, default='')
     duration: Mapped[int] = mapped_column(Integer, default=0)
@@ -269,6 +285,76 @@ class BenchmarkCreator(Identity, Versioned, CreatorProfile, Base):
     updated_by: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id'))
     updated_by_name: Mapped[str] = mapped_column(String(120))
     categories: Mapped[list['BenchmarkCategory']] = relationship(secondary=benchmark_creator_categories, lazy='selectin')
+
+
+class AutoSyncConfig(Base):
+    __tablename__ = 'auto_sync_config'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    account_interval_hours: Mapped[int] = mapped_column(Integer, default=12, nullable=False)
+    video_interval_hours: Mapped[int] = mapped_column(Integer, default=24, nullable=False)
+    spacing_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    latest_limit: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    existing_limit: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_run: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_id: Mapped[uuid.UUID | None] = mapped_column()
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint('id = 1'),)
+
+
+class AutoSyncRun(Identity, Base):
+    __tablename__ = 'auto_sync_runs'
+    space: Mapped[str] = mapped_column(String(20), nullable=False)
+    creator_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    creator_uid: Mapped[str] = mapped_column(String(32), nullable=False)
+    creator_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column()
+    owner_name: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    details: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class AutoSyncCycle(Identity, Base):
+    __tablename__ = 'auto_sync_cycles'
+    status: Mapped[str] = mapped_column(String(20), default='running', nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AutoSyncTask(Identity, Base):
+    __tablename__ = 'auto_sync_tasks'
+    cycle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('auto_sync_cycles.id', ondelete='CASCADE'), index=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    space: Mapped[str] = mapped_column(String(20), nullable=False)
+    creator_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    creator_uid: Mapped[str] = mapped_column(String(32), nullable=False)
+    creator_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column()
+    owner_name: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(20), default='pending', nullable=False)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    details: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (UniqueConstraint('cycle_id', 'position'),)
+
+
+class ManualSyncTask(Identity, Base):
+    __tablename__ = 'manual_sync_tasks'
+    space: Mapped[str] = mapped_column(String(20), nullable=False)
+    creator_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    creator_uid: Mapped[str] = mapped_column(String(32), nullable=False)
+    creator_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column()
+    owner_name: Mapped[str | None] = mapped_column(String(120))
+    requested_by: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    requested_by_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    scope: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default='pending', nullable=False)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    details: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (Index('ix_manual_sync_tasks_status_created_at', 'status', 'created_at'),)
 
 
 class AnalyticsEvent(Base):

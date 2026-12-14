@@ -14,7 +14,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 COPY backend/requirements.txt .
-RUN pip install -r requirements.txt && python -c "import socksio"
+RUN pip install -r requirements.txt && python -c "import socksio, httpx_socks"
 COPY backend/app ./app
 COPY backend/alembic.ini ./alembic.ini
 COPY backend/alembic ./alembic

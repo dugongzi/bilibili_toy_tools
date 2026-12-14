@@ -1,7 +1,7 @@
 import asyncio
 import json
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 import subprocess
 import sys
@@ -187,6 +187,326 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get(path)
         self.assertEqual(response.json()['items'][0]['title'], 'First')
 
+    async def test_auto_sync_settings_are_admin_only_and_disabled_by_default(self):
+        self.assertEqual((await self.client.get('/api/system/auto-sync')).status_code, 403)
+        result = await self.admin_client.get('/api/system/auto-sync')
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertFalse(result.json()['config']['enabled'])
+        payload = {'enabled': True, 'account_interval_hours': 12, 'video_interval_hours': 24,
+                   'spacing_seconds': 60, 'latest_limit': 5, 'existing_limit': 10}
+        self.assertEqual((await self.client.put('/api/system/auto-sync', json=payload)).status_code, 403)
+        saved = await self.admin_client.put('/api/system/auto-sync', json=payload)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertTrue(saved.json()['enabled'])
+        self.assertEqual((await self.admin_client.put('/api/system/auto-sync', json={**payload, 'spacing_seconds': 0})).status_code, 422)
+        await self.admin_client.put('/api/system/auto-sync', json={**payload, 'enabled': False})
+
+    async def test_reset_sync_restarts_intervals_and_preserves_active_and_manual_tasks(self):
+        from app.models import AutoSyncConfig, AutoSyncCycle, AutoSyncTask, ManualSyncTask
+        first = await self.create_creator('work')
+        second = await self.create_creator('work')
+        benchmark = await self.create_creator('benchmark')
+        payload = {'enabled': True, 'account_interval_hours': 12, 'video_interval_hours': 24,
+                   'spacing_seconds': 60, 'latest_limit': 5, 'existing_limit': 10}
+        self.assertEqual((await self.admin_client.put('/api/system/auto-sync', json=payload)).status_code, 200)
+        cycle_id, run_id, running_id, pending_id, manual_id = (uuid4() for _ in range(5))
+        async with self.factory() as session:
+            config = await session.get(AutoSyncConfig, 1)
+            config.lease_id, config.lease_until = run_id, utcnow() + timedelta(hours=2)
+            session.add(AutoSyncCycle(id=cycle_id, status='running'))
+            session.add(AutoSyncTask(id=running_id, cycle_id=cycle_id, position=0, space='work',
+                                     creator_id=UUID(first['id']), creator_uid=first['uid'], creator_name=first['name'],
+                                     owner_id=self.user.id, status='running', run_id=run_id, details={}))
+            session.add(AutoSyncTask(id=pending_id, cycle_id=cycle_id, position=1, space='work',
+                                     creator_id=UUID(second['id']), creator_uid=second['uid'], creator_name=second['name'],
+                                     owner_id=self.user.id, status='pending', details={}))
+            session.add(ManualSyncTask(id=manual_id, space='work', creator_id=UUID(second['id']),
+                                       creator_uid=second['uid'], creator_name=second['name'], owner_id=self.user.id,
+                                       requested_by=self.admin.id, requested_by_name=self.admin.name,
+                                       scope='profile', status='pending', details={}))
+            await session.commit()
+        self.assertEqual((await self.client.post('/api/system/auto-sync/reset')).status_code, 403)
+        response = await self.admin_client.post('/api/system/auto-sync/reset')
+        self.assertEqual(response.status_code, 200, response.text)
+        reset_at = datetime.fromisoformat(response.json()['reset_at'].replace('Z', '+00:00'))
+        self.assertEqual(datetime.fromisoformat(response.json()['next_due_at'].replace('Z', '+00:00')),
+                         reset_at + timedelta(hours=12))
+        async with self.factory() as session:
+            for model, identity in ((WorkCreator, first['id']), (WorkCreator, second['id']),
+                                    (BenchmarkCreator, benchmark['id'])):
+                creator = await session.get(model, UUID(identity))
+                self.assertEqual(creator.auto_sync_attempt_at, reset_at)
+            running = await session.get(AutoSyncTask, running_id)
+            pending = await session.get(AutoSyncTask, pending_id)
+            manual = await session.get(ManualSyncTask, manual_id)
+            cycle = await session.get(AutoSyncCycle, cycle_id)
+            config = await session.get(AutoSyncConfig, 1)
+            self.assertEqual(running.status, 'running')
+            self.assertEqual(pending.status, 'skipped')
+            self.assertEqual(manual.status, 'pending')
+            self.assertEqual(cycle.status, 'running')
+            self.assertEqual(config.lease_id, run_id)
+            running.status, cycle.status, manual.status = 'interrupted', 'finished', 'skipped'
+            config.enabled, config.lease_id, config.lease_until = False, None, None
+            await session.commit()
+
+    async def test_auto_sync_preserves_existing_video_title_and_category(self):
+        from app.models import AutoSyncConfig, WorkVideo
+        from app.schemas import VideoInput
+        from app.services import auto_sync
+        creator = await self.create_creator('work')
+        original = await self.create_video(creator, 'work')
+        run_id = uuid4()
+        async with self.factory() as session:
+            config = await session.get(AutoSyncConfig, 1)
+            if not config:
+                config = AutoSyncConfig(id=1, enabled=True, account_interval_hours=12, video_interval_hours=24,
+                                        spacing_seconds=60, latest_limit=5, existing_limit=10)
+                session.add(config)
+            config.enabled, config.lease_id, config.lease_until = True, run_id, utcnow() + timedelta(hours=2)
+            await session.commit()
+            generation = config.generation
+        incoming = VideoInput(creator_id=UUID(creator['id']), bvid=original['bvid'], title='Upstream title',
+                              category='New category', views=999, published_at=utcnow())
+        job = {'id': run_id, 'space': 'work', 'creator_id': UUID(creator['id']), 'owner_id': self.user.id, 'generation': generation}
+        with patch.object(auto_sync, 'SessionLocal', self.factory):
+            self.assertTrue(await auto_sync.save_video(job, incoming))
+        async with self.factory() as session:
+            row = await session.get(WorkVideo, UUID(original['id']))
+            self.assertEqual(row.title, original['title'])
+            self.assertEqual(row.category, original['category'])
+            self.assertEqual(row.views, 999)
+            self.assertIsNotNone(row.metadata_synced_at)
+            config = await session.get(AutoSyncConfig, 1)
+            config.enabled = False
+            config.lease_id = None
+            await session.commit()
+
+    async def test_auto_sync_profile_failure_is_audited_and_stops_video_fetch(self):
+        from app.models import AutoSyncConfig, AutoSyncRun
+        from app.services import auto_sync
+        creator = await self.create_creator('work')
+        run_id = uuid4()
+        async with self.factory() as session:
+            config = await session.get(AutoSyncConfig, 1)
+            if not config:
+                config = AutoSyncConfig(id=1, account_interval_hours=12, video_interval_hours=24,
+                                        spacing_seconds=60, latest_limit=5, existing_limit=10)
+                session.add(config)
+            config.enabled, config.lease_id, config.lease_until = True, run_id, utcnow() + timedelta(hours=2)
+            session.add(AutoSyncRun(id=run_id, space='work', creator_id=UUID(creator['id']),
+                                    creator_uid=creator['uid'], creator_name=creator['name'], status='running', details={}))
+            await session.commit()
+            generation = config.generation
+        job = {'id': run_id, 'space': 'work', 'creator_id': UUID(creator['id']), 'uid': creator['uid'], 'generation': generation,
+               'owner_id': self.user.id, 'latest_limit': 5, 'existing_limit': 10, 'video_interval_hours': 24}
+        with patch.object(auto_sync, 'SessionLocal', self.factory), \
+                patch.object(bili_service, 'read_creator', new=AsyncMock(side_effect=HTTPException(502, '获取资料失败'))), \
+                patch.object(bili_service, 'read_latest_video_ids', new=AsyncMock()) as latest:
+            await auto_sync.run_job(job)
+            latest.assert_not_awaited()
+        async with self.factory() as session:
+            run = await session.get(AutoSyncRun, run_id)
+            self.assertEqual(run.status, 'partial')
+            self.assertEqual(run.details['latest'], 'skipped')
+            self.assertEqual(run.details['errors'][0]['message'], '获取资料失败')
+            config = await session.get(AutoSyncConfig, 1)
+            self.assertIsNone(config.lease_id)
+            config.enabled = False
+            await session.commit()
+
+    async def test_auto_sync_audit_and_cycle_tasks_are_paginated_for_admin(self):
+        from app.models import AutoSyncCycle, AutoSyncRun, AutoSyncTask
+        creator = await self.create_creator('work')
+        cycle_id = uuid4()
+        async with self.factory() as session:
+            session.add(AutoSyncCycle(id=cycle_id, status='running'))
+            for position, status in enumerate(('success', 'running', 'pending')):
+                session.add(AutoSyncTask(cycle_id=cycle_id, position=position, space='work',
+                                         creator_id=UUID(creator['id']), creator_uid=creator['uid'],
+                                         creator_name=creator['name'], owner_id=self.user.id,
+                                         owner_name=self.user.name, status=status, details={}))
+                session.add(AutoSyncRun(space='work', creator_id=UUID(creator['id']), creator_uid=creator['uid'],
+                                        creator_name=creator['name'], status=status, details={}))
+            await session.commit()
+        self.assertEqual((await self.client.get('/api/system/auto-sync/cycle')).status_code, 403)
+        response = await self.admin_client.get('/api/system/auto-sync/cycle?page=2&page_size=1')
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body['cycle']['id'], str(cycle_id))
+        self.assertEqual(body['total'], 3)
+        self.assertEqual(body['counts'], {'success': 1, 'running': 1, 'pending': 1})
+        self.assertEqual(body['items'][0]['position'], 1)
+        all_tasks = await self.admin_client.get('/api/system/auto-sync/cycle?all_tasks=true&page_size=1')
+        self.assertEqual(all_tasks.status_code, 200, all_tasks.text)
+        self.assertEqual([item['position'] for item in all_tasks.json()['items']], [0, 1, 2])
+        audit = await self.admin_client.get('/api/system/auto-sync?page=2&page_size=1')
+        self.assertEqual(audit.status_code, 200, audit.text)
+        self.assertGreaterEqual(audit.json()['total'], 3)
+        self.assertEqual(len(audit.json()['runs']), 1)
+        self.assertEqual((await self.admin_client.get('/api/system/auto-sync/cycle?page=0')).status_code, 422)
+        async with self.factory() as session:
+            cycle = await session.get(AutoSyncCycle, cycle_id)
+            cycle.status, cycle.finished_at = 'finished', utcnow()
+            await session.commit()
+
+    async def test_auto_sync_claim_prevents_two_accounts_running_at_once(self):
+        from app.models import AutoSyncConfig, AutoSyncTask
+        from app.services import auto_sync
+        await self.create_creator('work')
+        async with self.factory() as session:
+            config = await session.get(AutoSyncConfig, 1)
+            if not config:
+                config = AutoSyncConfig(id=1, enabled=True, account_interval_hours=12, video_interval_hours=24,
+                                        spacing_seconds=60, latest_limit=5, existing_limit=10)
+                session.add(config)
+            config.enabled, config.lease_id, config.lease_until, config.next_run = True, None, None, None
+            config.existing_limit = 20
+            await session.commit()
+        with patch.object(auto_sync, 'SessionLocal', self.factory):
+            jobs = await asyncio.gather(auto_sync.claim(), auto_sync.claim())
+            self.assertEqual(sum(job is not None for job in jobs), 1)
+            job = next(job for job in jobs if job is not None)
+            self.assertEqual(job['existing_limit'], 20)
+            with patch.object(bili_service, 'read_creator', new=AsyncMock(side_effect=HTTPException(502, '无法获取'))):
+                await auto_sync.run_job(job)
+        async with self.factory() as session:
+            task = await session.get(AutoSyncTask, job['task_id'])
+            self.assertEqual(task.status, 'partial')
+            self.assertEqual(task.details['errors'][0]['message'], '无法获取')
+            config = await session.get(AutoSyncConfig, 1)
+            config.enabled = False
+            await session.commit()
+
+    async def test_auto_sync_account_list_includes_accounts_outside_the_current_cycle(self):
+        from app.models import AutoSyncCycle, AutoSyncTask
+        active = await self.create_creator('work')
+        waiting = await self.create_creator('work')
+        cycle_id = uuid4()
+        async with self.factory() as session:
+            session.add(AutoSyncCycle(id=cycle_id, status='running'))
+            session.add(AutoSyncTask(cycle_id=cycle_id, position=0, space='work',
+                                     creator_id=UUID(active['id']), creator_uid=active['uid'],
+                                     creator_name=active['name'], owner_id=self.user.id, owner_name=self.user.name,
+                                     status='running', details={'stage': 'latest_video', 'latest_done': 2, 'latest_total': 5}))
+            await session.commit()
+        self.assertEqual((await self.client.get('/api/system/auto-sync/accounts')).status_code, 403)
+        response = await self.admin_client.get('/api/system/auto-sync/accounts')
+        self.assertEqual(response.status_code, 200, response.text)
+        accounts = {item['id']: item for item in response.json()['items']}
+        self.assertEqual(accounts[active['id']]['status'], 'running')
+        self.assertEqual(accounts[active['id']]['details']['latest_done'], 2)
+        self.assertEqual(accounts[active['id']]['details']['latest_total'], 5)
+        self.assertEqual(accounts[waiting['id']]['status'], 'waiting')
+        self.assertIsNone(accounts[waiting['id']]['next_due_at'])
+        async with self.factory() as session:
+            cycle = await session.get(AutoSyncCycle, cycle_id)
+            cycle.status, cycle.finished_at = 'finished', utcnow()
+            await session.commit()
+
+    async def test_auto_sync_history_range_uses_global_settings(self):
+        first = await self.create_creator('work')
+        second = await self.create_creator('work')
+        payload = {'enabled': False, 'account_interval_hours': 12, 'video_interval_hours': 24,
+                   'spacing_seconds': 60, 'latest_limit': 5, 'existing_limit': 20}
+        self.assertEqual((await self.client.put('/api/system/auto-sync', json=payload)).status_code, 403)
+        saved = await self.admin_client.put('/api/system/auto-sync', json=payload)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()['existing_limit'], 20)
+        items = {item['id']: item for item in (await self.admin_client.get('/api/system/auto-sync/accounts')).json()['items']}
+        self.assertIn(first['id'], items)
+        self.assertIn(second['id'], items)
+        self.assertNotIn('history_sync_limit', items[first['id']])
+        self.assertEqual((await self.admin_client.put('/api/system/auto-sync', json={**payload, 'existing_limit': 0})).status_code, 200)
+        self.assertEqual((await self.admin_client.put('/api/system/auto-sync', json={**payload, 'existing_limit': -1})).status_code, 422)
+
+    async def test_auto_sync_recent_history_reuses_latest_and_imports_missing_videos(self):
+        from app.models import AutoSyncConfig, AutoSyncRun
+        from app.schemas import CreatorInput, VideoInput
+        from app.services import auto_sync
+        creator = await self.create_creator('work')
+        creator_id, run_id = UUID(creator['id']), uuid4()
+        bvids = ['BV' + uuid4().hex[:10] for _ in range(3)]
+        async with self.factory() as session:
+            config = await session.get(AutoSyncConfig, 1)
+            if not config:
+                config = AutoSyncConfig(id=1, account_interval_hours=12, video_interval_hours=24,
+                                        spacing_seconds=60, latest_limit=1, existing_limit=3)
+                session.add(config)
+            config.enabled, config.lease_id, config.lease_until = True, run_id, utcnow() + timedelta(hours=2)
+            session.add(AutoSyncRun(id=run_id, space='work', creator_id=creator_id, creator_uid=creator['uid'],
+                                    creator_name=creator['name'], status='running', details={}))
+            await session.commit()
+            generation = config.generation
+        job = {'id': run_id, 'space': 'work', 'creator_id': creator_id, 'uid': creator['uid'],
+               'owner_id': self.user.id, 'generation': generation, 'latest_limit': 1, 'existing_limit': 3}
+        async def video_detail(bvid, identity, uid):
+            return VideoInput(creator_id=identity, bvid=bvid, title='Remote video', published_at=utcnow())
+        profile = CreatorInput(uid=creator['uid'], name='Updated creator')
+        with patch.object(auto_sync, 'SessionLocal', self.factory), \
+                patch.object(bili_service, 'read_creator', new=AsyncMock(return_value=profile)), \
+                patch.object(bili_service, 'read_latest_video_ids', new=AsyncMock(return_value=bvids)) as ids, \
+                patch.object(bili_service, 'read_video', new=AsyncMock(side_effect=video_detail)) as read_video:
+            details = await auto_sync.run_job(job)
+        ids.assert_awaited_once_with(creator['uid'], 3)
+        self.assertEqual(read_video.await_count, 3)
+        self.assertEqual(details['latest_done'], 1)
+        self.assertEqual(details['existing_done'], 3)
+        self.assertEqual(details['history_reused'], 1)
+        self.assertEqual(details['refreshed'], 2)
+        self.assertEqual(details['history'], 'ok')
+        async with self.factory() as session:
+            videos = (await session.scalars(select(WorkVideo).where(WorkVideo.creator_id == creator_id))).all()
+            self.assertEqual({item.bvid for item in videos}, set(bvids))
+            config = await session.get(AutoSyncConfig, 1)
+            config.enabled = False
+            await session.commit()
+
+    async def test_manual_profile_sync_runs_when_schedule_is_disabled(self):
+        from app.models import AutoSyncConfig, AutoSyncRun, ManualSyncTask
+        from app.schemas import CreatorInput
+        from app.services import auto_sync
+        creator = await self.create_creator('work')
+        async with self.factory() as session:
+            config = await session.get(AutoSyncConfig, 1)
+            if not config:
+                config = AutoSyncConfig(id=1, enabled=False, account_interval_hours=12, video_interval_hours=24,
+                                        spacing_seconds=60, latest_limit=5, existing_limit=10)
+                session.add(config)
+            config.enabled, config.lease_id, config.lease_until = False, None, None
+            await session.commit()
+        path = f"/api/system/auto-sync/accounts/work/{creator['id']}/run"
+        self.assertEqual((await self.client.post(path, json={'scope': 'profile'})).status_code, 403)
+        queued = await self.admin_client.post(path, json={'scope': 'profile'})
+        self.assertEqual(queued.status_code, 202, queued.text)
+        self.assertEqual((await self.admin_client.post(path, json={'scope': 'latest'})).status_code, 409)
+        with patch.object(auto_sync, 'SessionLocal', self.factory), \
+                patch.object(bili_service, 'read_creator', new=AsyncMock(return_value=CreatorInput(uid=creator['uid'], name='Updated'))), \
+                patch.object(bili_service, 'read_latest_video_ids', new=AsyncMock()) as video_ids:
+            job = await auto_sync.claim()
+            self.assertTrue(job['manual'])
+            self.assertEqual(job['scope'], 'profile')
+            await auto_sync.run_job(job)
+            video_ids.assert_not_awaited()
+        async with self.factory() as session:
+            task = await session.get(ManualSyncTask, UUID(queued.json()['id']))
+            run = await session.get(AutoSyncRun, job['id'])
+            self.assertEqual(task.status, 'success')
+            self.assertEqual(task.details['profile'], 'ok')
+            self.assertEqual(task.details['latest'], 'not_requested')
+            self.assertEqual(task.details['history'], 'not_requested')
+            self.assertEqual(run.details['source'], 'manual')
+            self.assertEqual(run.details['requested_by_name'], self.admin.name)
+
+    async def test_manual_history_requires_a_nonzero_configured_range(self):
+        creator = await self.create_creator('work')
+        payload = {'enabled': False, 'account_interval_hours': 12, 'video_interval_hours': 24,
+                   'spacing_seconds': 60, 'latest_limit': 5, 'existing_limit': 0}
+        await self.admin_client.put('/api/system/auto-sync', json=payload)
+        path = f"/api/system/auto-sync/accounts/work/{creator['id']}/run"
+        response = await self.admin_client.post(path, json={'scope': 'history'})
+        self.assertEqual(response.status_code, 409)
+
     async def test_proxy_pool_admin_and_secret_redaction(self):
         import tempfile
         from pathlib import Path
@@ -200,7 +520,7 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
                 result = await self.admin_client.post('/api/system/proxies/import', json=payload)
             self.assertEqual(result.status_code, 200, result.text)
             self.assertEqual([x['status'] for x in result.json()['results']], ['imported', 'duplicate', 'failed', 'invalid'])
-            self.assertEqual(probe.await_count, 2)
+            self.assertEqual(probe.await_count, 5)
             self.assertNotIn('secret', result.text)
             listed = await self.admin_client.get('/api/system/proxies')
             self.assertNotIn('secret', listed.text)
@@ -218,13 +538,59 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(configured.status_code, 200, configured.text)
             self.assertEqual((await self.admin_client.delete(f"/api/system/proxies/{row['id']}")).status_code, 204)
 
+    async def test_proxy_import_background_returns_job_and_aggregated_progress(self):
+        import tempfile
+        from app.services import proxy_pool
+        good = 'socks5://127.0.0.1:24101'
+        bad = 'socks5://127.0.0.1:24102'
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def measure(value):
+            started.set()
+            await release.wait()
+            if ':24102' in value or value.startswith(('socks5://', 'socks4://')):
+                return ('failed', None, '协议不匹配')
+            return ('ok', 18, '')
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(proxy_pool, 'key_path', return_value=Path(directory) / 'proxy.key'), \
+                patch.object(proxy_pool, 'SessionLocal', self.factory), \
+                patch.object(proxy_pool, 'measure', new=AsyncMock(side_effect=measure)) as probe:
+            response = await self.admin_client.post('/api/system/proxies/import?background=true', json={
+                'text': f'{good}\n{good}\n{bad}\nnot-a-proxy'})
+            self.assertEqual(response.status_code, 202, response.text)
+            identity = response.json()['id']
+            await asyncio.wait_for(started.wait(), timeout=1)
+            running = await self.admin_client.get(f'/api/system/proxies/import/{identity}')
+            self.assertEqual(running.json()['status'], 'running')
+            self.assertEqual(running.json()['results'], [])
+            release.set()
+            for _ in range(100):
+                status = await self.admin_client.get(f'/api/system/proxies/import/{identity}')
+                self.assertEqual(status.status_code, 200, status.text)
+                if status.json()['status'] != 'running':
+                    break
+                await asyncio.sleep(.01)
+            job = status.json()
+            self.assertEqual(job['status'], 'complete')
+            self.assertEqual((job['imported'], job['duplicate'], job['failed'], job['invalid']), (1, 1, 1, 1))
+            self.assertEqual(job['done'], job['total'])
+            self.assertEqual(probe.await_count, 7)
+            imported = (await self.admin_client.get('/api/system/proxies')).json()['items']
+            self.assertEqual(imported[0]['display'], 'https://127.0.0.1:24101')
+            for item in imported:
+                await self.admin_client.delete(f"/api/system/proxies/{item['id']}")
+
     async def test_subscription_only_imports_new_proxies_after_successful_check(self):
         import tempfile
         from app.services import proxy_pool
         good = 'socks5://127.0.0.1:12001'
         bad = 'socks5://127.0.0.1:12002'
         async def measure(value):
-            return ('ok', 25, '') if value == good else ('failed', None, '连接失败')
+            if value.startswith(('socks5://', 'socks4://')) or ':12002' in value:
+                return ('failed', None, '协议不匹配')
+            return ('ok', 25, '')
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(proxy_pool, 'key_path', return_value=Path(directory) / 'proxy.key'), \
                 patch.object(proxy_pool, 'SessionLocal', self.factory), \
@@ -240,10 +606,11 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
             listed = (await self.admin_client.get('/api/system/proxies')).json()['items']
             self.assertEqual(len(listed), 1)
             self.assertEqual(listed[0]['status'], 'ok')
+            self.assertEqual(listed[0]['display'], 'https://127.0.0.1:12001')
             self.assertEqual(listed[0]['latency_ms'], 25)
-            self.assertEqual(probe.await_count, 2)
+            self.assertEqual(probe.await_count, 7)
             await self.admin_client.post(f'/api/system/proxies/subscriptions/{identity}/refresh')
-            self.assertEqual(probe.await_count, 4)
+            self.assertEqual(probe.await_count, 14)
             stream = await self.admin_client.post(f'/api/system/proxies/subscriptions/{identity}/refresh?stream=true')
             self.assertEqual(stream.status_code, 200)
             events = [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith('data: ')]
@@ -251,6 +618,7 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len([event for event in events if event.get('display')]), 2)
             self.assertEqual(events[-1]['stage'], 'complete')
             self.assertTrue(events[-1]['ok'])
+            self.assertEqual(probe.await_count, 21)
             self.assertNotIn('secret', stream.text)
             with patch.object(proxy_pool, 'fetch_subscription', new=AsyncMock(
                     side_effect=proxy_pool.SubscriptionFetchError('订阅服务器返回 HTTP 404'))):
@@ -370,7 +738,8 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(joined.status_code, 409)
         b = (await self.client.get(f"/api/work/videos/{b['id']}")).json()
         moved = await self.client.put(f"/api/work/videos/{b['id']}", json={
-            'version': b['version'], 'creator_id': first['id']})
+            'version': b['version'], 'creator_id': first['id'], 'title': b['title'],
+            'published_at': b['published_at']})
         self.assertEqual(moved.status_code, 409)
 
     async def test_work_video_auto_import(self):

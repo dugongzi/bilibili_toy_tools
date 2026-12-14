@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import json
 import os
 import socket
 import ssl
@@ -10,9 +11,10 @@ import uuid
 from datetime import timedelta
 from pathlib import Path
 from time import perf_counter
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
+from httpx_socks import AsyncProxyTransport
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException
 from sqlalchemy import select, func, delete, case
@@ -25,6 +27,8 @@ _TEST_URL = 'https://api.bilibili.com/x/web-interface/nav'
 _worker = None
 _logger = logging.getLogger('app.runtime')
 _subscription_tasks = set()
+_measurement_concurrency = 20
+_subscription_fetch_count = 20
 
 
 class ProxyCandidates(list):
@@ -58,7 +62,8 @@ def parse_proxy(value):
         if not isinstance(value, str) or len(value) > 2048 or any(c.isspace() or ord(c) < 32 for c in value):
             raise ValueError()
         parts = urlsplit(value)
-        if (parts.scheme.lower() != 'socks5' or not parts.hostname or not parts.port
+        scheme = parts.scheme.lower()
+        if (scheme not in ('http', 'https', 'socks4', 'socks5') or not parts.hostname or not parts.port
                 or parts.path not in ('', '/') or parts.query or parts.fragment
                 or parts.netloc.count('@') > 1
                 or (parts.username is None) != (parts.password is None)
@@ -70,11 +75,75 @@ def parse_proxy(value):
         if ':' in host:
             host = f'[{host}]'
         auth = parts.netloc.rsplit('@', 1)[0] + '@' if parts.username is not None else ''
-        normalized = urlunsplit(('socks5', f'{auth}{host}:{parts.port}', '', '', ''))
-        display = f'socks5://{host}:{parts.port}' + ('（已认证）' if auth else '')
+        normalized = urlunsplit((scheme, f'{auth}{host}:{parts.port}', '', '', ''))
+        display = f'{scheme}://{host}:{parts.port}' + ('（已认证）' if auth else '')
         return normalized, display
     except (ValueError, UnicodeError):
-        raise ValueError('格式无效，请填写 socks5://[用户名:密码@]主机:端口') from None
+        raise ValueError('格式无效，请填写 http(s)/socks4/socks5://[用户名:密码@]主机:端口') from None
+
+
+def parse_proxy_subscription(text, *, default_scheme='socks5'):
+    """Parse a proxy API JSON response or a newline-delimited proxy list."""
+    try:
+        payload = json.loads(text)
+    except (ValueError, TypeError):
+        payload = None
+    if isinstance(payload, dict):
+        data = payload.get('data')
+        raw_proxies = data.get('proxies') if isinstance(data, dict) else None
+        if not isinstance(raw_proxies, list) or not raw_proxies:
+            raise SubscriptionFetchError('代理 API JSON 缺少有效的 data.proxies 列表')
+        values = {}
+        for index, item in enumerate(raw_proxies, 1):
+            if not isinstance(item, str):
+                raise SubscriptionFetchError(f'代理 API 第 {index} 项格式无效')
+            candidate = item.strip()
+            if '://' not in candidate:
+                scheme = default_scheme if default_scheme in ('http', 'https', 'socks4', 'socks5') else 'socks5'
+                candidate = f'{scheme}://{candidate}'
+            candidates = (candidate,)
+            for address in candidates:
+                try:
+                    value, display = parse_proxy(address)
+                except ValueError:
+                    raise SubscriptionFetchError(f'代理 API 第 {index} 项格式无效') from None
+                values[value] = display
+                if len(values) > 1000:
+                    raise SubscriptionFetchError('订阅超过 1000 个地址，已保留原有代理')
+        return values
+    lines = [(index, line.strip()) for index, line in enumerate(text.splitlines(), 1) if line.strip()]
+    if not lines or len(lines) > 1000:
+        raise SubscriptionFetchError('订阅为空或超过 1000 条，已保留原有代理')
+    values = {}
+    for index, line in lines:
+        try:
+            value, display = parse_proxy(line)
+        except ValueError:
+            raise SubscriptionFetchError(f'订阅第 {index} 行不是有效的代理地址，已保留原有代理') from None
+        values[value] = display
+    return values
+
+
+def subscription_default_scheme(host, query):
+    requested = parse_qs(query, keep_blank_values=True).get('protocol', [])
+    scheme = requested[-1].lower() if requested else ('all' if host == 'proxy.scdn.io' else 'socks5')
+    return None if scheme == 'all' else scheme
+
+
+def async_client(proxy_url=None, **kwargs):
+    """Build a proxy client without TLS certificate verification."""
+    if proxy_url:
+        kwargs['verify'] = False
+    if proxy_url and urlsplit(proxy_url).scheme.lower() == 'socks4':
+        transport = AsyncProxyTransport.from_url(proxy_url, verify=False, trust_env=False)
+        return httpx.AsyncClient(transport=transport, **kwargs)
+    if proxy_url and urlsplit(proxy_url).scheme.lower() == 'https':
+        proxy_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        proxy_context.check_hostname = False
+        proxy_context.verify_mode = ssl.CERT_NONE
+        kwargs['proxy'] = httpx.Proxy(proxy_url, ssl_context=proxy_context)
+        return httpx.AsyncClient(**kwargs)
+    return httpx.AsyncClient(proxy=proxy_url, **kwargs)
 
 
 def reveal(row):
@@ -94,13 +163,51 @@ async def lock(db):
 
 async def get_config(db):
     row = await db.get(ProxyConfig, 1)
+    if row:
+        from app.services import bili_service
+        apply_measurement_concurrency(row.measurement_concurrency)
+        apply_subscription_fetch_count(row.subscription_fetch_count)
+        bili_service.apply_concurrency(public_config(row))
     return row
 
 
 def public_config(row):
     return {'enabled': row.enabled if row else False, 'scheduled': row.scheduled if row else False,
             'interval_minutes': row.interval_minutes if row else 60,
+            'proxy_parallel': row.proxy_parallel if row else 3,
+            'proxy_global_slots': row.proxy_global_slots if row else 12,
+            'yt_dlp_workers': row.yt_dlp_workers if row else 3,
+            'measurement_concurrency': row.measurement_concurrency if row else 20,
+            'subscription_fetch_count': row.subscription_fetch_count if row else 20,
             'last_route': row.last_route if row else '', 'last_route_at': row.last_route_at if row else None}
+
+
+def apply_measurement_concurrency(value):
+    global _measurement_concurrency
+    _measurement_concurrency = max(1, int(value))
+
+
+def apply_subscription_fetch_count(value):
+    global _subscription_fetch_count
+    _subscription_fetch_count = max(1, min(int(value), 20))
+
+
+def subscription_url_with_count(url, count=None):
+    parts, host, _, _ = parse_subscription_url(url)
+    if host != 'proxy.scdn.io':
+        return url
+    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+             if key.lower() != 'count']
+    query.append(('count', str(count or _subscription_fetch_count)))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ''))
+
+
+async def load_runtime_settings():
+    async with SessionLocal() as db:
+        config = await get_config(db)
+        apply_measurement_concurrency(config.measurement_concurrency if config else 20)
+        apply_subscription_fetch_count(config.subscription_fetch_count if config else 20)
+        return public_config(config)
 
 
 async def record_route(route):
@@ -169,7 +276,7 @@ async def candidates():
         return ProxyCandidates(((str(row.id), reveal(row)) for row in rows), enabled=True)
 
 
-def measurement_error(exc):
+def measurement_error(exc, proxy_url=None):
     # Classify errors for a short explanation. The original traceback is returned separately.
     chain = []
     seen = set()
@@ -187,8 +294,12 @@ def measurement_error(exc):
         return '等待连接资源超时，请稍后重试'
     if any(isinstance(item, socket.gaierror) for item in chain):
         return '域名解析失败，请检查代理地址和服务器 DNS'
-    if any(isinstance(item, ssl.SSLError) for item in chain):
+    if any(isinstance(item, ssl.SSLCertVerificationError) for item in chain):
         return 'TLS 安全连接失败，请检查代理出口和证书'
+    if any(isinstance(item, (ssl.SSLEOFError, ssl.SSLZeroReturnError)) for item in chain):
+        return '代理在 TLS 握手期间关闭了连接，请检查代理协议类型、端口和服务状态'
+    if any(isinstance(item, ssl.SSLError) for item in chain):
+        return 'TLS 握手失败，请检查代理协议类型、端口和服务状态'
     if any(isinstance(item, ConnectionRefusedError) for item in chain):
         return '连接被拒绝，请检查代理地址、端口和服务状态'
     if any(isinstance(item, ConnectionResetError) for item in chain):
@@ -199,7 +310,18 @@ def measurement_error(exc):
         messages = ' '.join(str(item).lower() for item in chain)
         if any(word in messages for word in ('authentication', 'unauthorized', 'username/password', 'username or password')):
             return '代理认证或认证方式协商失败，请检查账号密码及代理配置'
-        return 'SOCKS5 代理协商失败，请检查协议、认证和代理服务状态'
+        scheme = urlsplit(proxy_url).scheme.lower() if proxy_url else ''
+        if scheme in ('http', 'https'):
+            status = next((code for code in ('400', '403', '405', '407', '502', '503') if code in messages), None)
+            protocol = 'HTTPS' if scheme == 'https' else 'HTTP'
+            if status:
+                return f'{protocol} 代理返回 HTTP {status}，CONNECT 隧道协商失败，请检查代理类型和服务状态'
+            return f'{protocol} 代理 CONNECT 隧道协商失败，请检查代理类型和服务状态'
+        if scheme == 'socks4':
+            return 'SOCKS4 代理协商失败，请检查代理协议、端口和服务状态'
+        if scheme == 'socks5':
+            return 'SOCKS5 代理协商失败，请检查代理协议、认证和服务状态'
+        return '代理协商失败，请检查代理协议、认证和服务状态'
     if any(isinstance(item, httpx.ConnectError) for item in chain):
         return '连接代理或建立代理通道失败，请检查地址、端口和网络'
     if any(isinstance(item, httpx.RemoteProtocolError) for item in chain):
@@ -221,7 +343,7 @@ _MEASURE_ATTEMPT_SECONDS = 12
 async def _measure_once(proxy_url):
     start = perf_counter()
     try:
-        async with httpx.AsyncClient(proxy=proxy_url, timeout=10, trust_env=False) as client:
+        async with async_client(proxy_url, timeout=10, trust_env=False) as client:
             response = await client.get(_TEST_URL, headers={'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.bilibili.com/'})
             if not response.is_success:
                 status = response.status_code
@@ -240,7 +362,18 @@ async def _measure_once(proxy_url):
         return ('ok', round((perf_counter() - start) * 1000), ''), False
     except Exception as exc:
         details = ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-        return ('failed', None, f'{measurement_error(exc)}\n\n{details}'), not isinstance(exc, (ImportError, ValueError))
+        chain = []
+        current = exc
+        seen = set()
+        while current is not None and id(current) not in seen:
+            chain.append(current)
+            seen.add(id(current))
+            current = current.__cause__ or current.__context__
+        retryable = (not isinstance(exc, (ImportError, ValueError))
+                     and not any(isinstance(item, (httpx.ProxyError, ssl.SSLError)) for item in chain)
+                     and not any(type(item).__module__ == 'socksio.exceptions' and
+                                 type(item).__name__ == 'ProtocolError' for item in chain))
+        return ('failed', None, f'{measurement_error(exc, proxy_url)}\n\n{details}'), retryable
 
 
 async def measure(proxy_url):
@@ -260,16 +393,76 @@ async def measure(proxy_url):
     return 'failed', None, '\n\n'.join(failures)
 
 
-async def measure_many(values):
-    semaphore = asyncio.Semaphore(20)
+def proxy_protocol_candidates(value):
+    normalized, _ = parse_proxy(value)
+    parts = urlsplit(normalized)
+    order = ('socks5', 'socks4', 'https', 'http')
+    schemes = (parts.scheme, *(scheme for scheme in order if scheme != parts.scheme))
+    candidates = []
+    for scheme in schemes:
+        candidate, display = parse_proxy(urlunsplit((scheme, parts.netloc, '', '', '')))
+        candidates.append((candidate, display))
+    return candidates
+
+
+async def measure_with_fallback(proxy_url):
+    candidates = proxy_protocol_candidates(proxy_url)
+    failures = []
+    for candidate, display in candidates:
+        result = await measure(candidate)
+        if result[0] == 'ok':
+            return candidate, display, result
+        failures.append(f'{display}: {result[2].splitlines()[0] if result[2] else "测速失败"}')
+    original, display = candidates[0]
+    return original, display, ('failed', None, '所有协议尝试均未通过\n' + '\n'.join(failures))
+
+
+async def measure_many(values, progress=None):
+    semaphore = asyncio.Semaphore(_measurement_concurrency)
 
     async def bounded(value):
         async with semaphore:
-            return await measure(value)
+            return value, await measure(value)
 
     unique = list(dict.fromkeys(values))
-    results = await asyncio.gather(*(bounded(value) for value in unique))
-    return dict(zip(unique, results))
+    tasks = [asyncio.create_task(bounded(value)) for value in unique]
+    results = {}
+    try:
+        for done, task in enumerate(asyncio.as_completed(tasks), 1):
+            value, result = await task
+            results[value] = result
+            if progress:
+                progress(done, len(unique))
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    return results
+
+
+async def measure_many_with_fallback(values, progress=None):
+    semaphore = asyncio.Semaphore(_measurement_concurrency)
+
+    async def bounded(value):
+        async with semaphore:
+            return value, await measure_with_fallback(value)
+
+    unique = list(dict.fromkeys(values))
+    tasks = [asyncio.create_task(bounded(value)) for value in unique]
+    results = {}
+    try:
+        for done, task in enumerate(asyncio.as_completed(tasks), 1):
+            value, result = await task
+            results[value] = result
+            if progress:
+                progress(done, len(unique))
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    return results
 
 
 async def check_one(identity):
@@ -326,6 +519,7 @@ class SubscriptionFetchError(ValueError):
 
 async def fetch_subscription(url):
     # Keep the subscription hostname for TLS verification and the HTTP Host header.
+    url = subscription_url_with_count(url)
     parts, host, port, authority = parse_subscription_url(url)
     async with asyncio.timeout(25):
         addresses = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -354,7 +548,7 @@ async def fetch_subscription(url):
             if not target.isascii():
                 raise SubscriptionFetchError('订阅地址中的路径和参数需进行 URL 编码')
             host_header = authority.split('://', 1)[1]
-            writer.write(f'GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: BilibiliToyTools/1.0\r\nAccept: text/plain, */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n'.encode('ascii'))
+            writer.write(f'GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: BilibiliToyTools/1.0\r\nAccept: application/json, text/plain, */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n'.encode('ascii'))
             await writer.drain()
             status = await reader.readline()
             fields = status.split()
@@ -418,17 +612,8 @@ async def fetch_subscription(url):
                 text = body.decode('utf-8-sig')
             except UnicodeDecodeError:
                 raise SubscriptionFetchError('订阅内容不是 UTF-8 文本') from None
-            lines = [(index, line.strip()) for index, line in enumerate(text.splitlines(), 1) if line.strip()]
-            if not lines or len(lines) > 1000:
-                raise SubscriptionFetchError('订阅为空或超过 1000 条，已保留原有代理')
-            values = {}
-            for index, line in lines:
-                try:
-                    value, display = parse_proxy(line)
-                except ValueError:
-                    raise SubscriptionFetchError(f'订阅第 {index} 行不是有效的 SOCKS5 地址，已保留原有代理') from None
-                values[value] = display
-            return values
+            default_scheme = subscription_default_scheme(host, parts.query)
+            return parse_proxy_subscription(text, default_scheme=default_scheme)
         finally:
             writer.close()
             await writer.wait_closed()
@@ -481,25 +666,26 @@ async def refresh_subscription(identity, *, scheduled=False, progress=None):
             subscription.progress_total = total
             await db.commit()
         emit({'stage': 'testing', 'done': 0, 'total': total, 'failed': 0})
-        semaphore = asyncio.Semaphore(20)
+        semaphore = asyncio.Semaphore(_measurement_concurrency)
 
         async def probe(value):
             async with semaphore:
-                return value, await measure(value)
+                return value, await measure_with_fallback(value)
 
         tasks = [asyncio.create_task(probe(value)) for value in values]
         for task in asyncio.as_completed(tasks):
-            value, measurement = await task
-            display = values[value]
+            value, checked = await task
+            working_value, display, measurement = checked
             async with SessionLocal() as db:
                 await lock(db)
                 subscription = await db.get(ProxySubscription, identity)
                 if not subscription or subscription.lease_id != lease:
                     return {'ok': False, 'message': '订阅已更改或删除'}
-                endpoint = await db.scalar(select(ProxyEndpoint).where(ProxyEndpoint.fingerprint == fingerprint(value)).with_for_update())
+                endpoint_fingerprint = fingerprint(working_value)
+                endpoint = await db.scalar(select(ProxyEndpoint).where(ProxyEndpoint.fingerprint == endpoint_fingerprint).with_for_update())
                 if endpoint is None and measurement[0] == 'ok':
-                    endpoint = ProxyEndpoint(fingerprint=fingerprint(value),
-                        encrypted_url=cipher().encrypt(value.encode()).decode(), display=display,
+                    endpoint = ProxyEndpoint(fingerprint=endpoint_fingerprint,
+                        encrypted_url=cipher().encrypt(working_value.encode()).decode(), display=display,
                         manual=False, enabled=True, status='unknown', error='')
                     db.add(endpoint)
                     await db.flush()
@@ -641,7 +827,7 @@ async def schedule_loop():
                     await db.commit()
                 else:
                     await db.rollback()
-            semaphore = asyncio.Semaphore(5)
+            semaphore = asyncio.Semaphore(_measurement_concurrency)
             async def bounded(identity):
                 async with semaphore:
                     await check_one(identity)

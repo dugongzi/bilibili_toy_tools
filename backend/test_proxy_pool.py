@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import ssl
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,19 +18,120 @@ class ProxyParsingTests(unittest.TestCase):
         self.assertEqual(value, 'socks5://user:password@example.com:1080')
         self.assertNotIn('password', display)
         self.assertNotIn('user', display)
-        for invalid in ('http://example.com:80', 'socks5://example.com', 'socks5://example.com:1/path',
+        for scheme in ('http', 'https', 'socks4', 'socks5'):
+            parsed, display = proxy_pool.parse_proxy(f'{scheme}://Example.com:1080')
+            self.assertEqual(parsed, f'{scheme}://example.com:1080')
+            self.assertEqual(display, f'{scheme}://example.com:1080')
+        for invalid in ('ftp://example.com:80', 'socks5://example.com', 'socks5://example.com:1/path',
                         'socks5://user@example.com:1080', 'socks5://example.com:99999'):
             with self.assertRaises(ValueError):
                 proxy_pool.parse_proxy(invalid)
+
+    def test_fallback_protocol_order_starts_with_selected_scheme(self):
+        candidates = proxy_pool.proxy_protocol_candidates('socks5://user:pass@Example.com:1080')
+        self.assertEqual([value.split('://', 1)[0] for value, _ in candidates],
+                         ['socks5', 'socks4', 'https', 'http'])
+        self.assertTrue(all('user:pass@' in value for value, _ in candidates))
 
     def test_encrypted_value_and_redaction(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(proxy_pool, 'key_path', return_value=Path(directory) / 'key'):
             encrypted = proxy_pool.cipher(create=True).encrypt(b'socks5://user:password@example.com:1080')
             self.assertNotIn(b'password', encrypted)
             self.assertNotIn('password', runtime_logs.redact_identity('socks5://user:password@example.com:1080'))
+            self.assertNotIn('password', runtime_logs.redact_identity('http://user:password@example.com:8080'))
 
 
 class ProxyMeasurementTests(unittest.IsolatedAsyncioTestCase):
+    def test_tls_eof_is_not_reported_as_certificate_failure(self):
+        error = proxy_pool.measurement_error(ssl.SSLEOFError('unexpected EOF'))
+        self.assertIn('握手期间关闭', error)
+        self.assertNotIn('证书', error)
+        cert_error = proxy_pool.measurement_error(ssl.SSLCertVerificationError('self signed certificate'))
+        self.assertIn('证书', cert_error)
+
+    def test_proxy_errors_are_labeled_with_the_address_scheme(self):
+        error = httpx.ProxyError('400 Bad Request')
+        message = proxy_pool.measurement_error(error, 'https://proxy.example:443')
+        self.assertIn('HTTPS 代理返回 HTTP 400', message)
+        self.assertNotIn('SOCKS5', message)
+        socks = proxy_pool.measurement_error(error, 'socks5://proxy.example:1080')
+        self.assertIn('SOCKS5 代理协商失败', socks)
+
+    async def test_proxy_clients_disable_proxy_and_destination_tls_verification(self):
+        for scheme in ('http', 'https', 'socks4', 'socks5'):
+            with self.subTest(scheme=scheme):
+                client = proxy_pool.async_client(f'{scheme}://127.0.0.1:9', trust_env=False)
+                try:
+                    transport = next(iter(client._mounts.values())) if client._mounts else client._transport
+                    pool = transport._pool
+                    if scheme == 'https':
+                        contexts = (pool._proxy_ssl_context, pool._ssl_context)
+                    elif scheme == 'socks4':
+                        contexts = (pool._ssl_context,)
+                    else:
+                        contexts = (pool._ssl_context,)
+                    self.assertTrue(all(context.verify_mode == 0 and not context.check_hostname for context in contexts))
+                finally:
+                    await client.aclose()
+        direct = httpx.AsyncClient(trust_env=False)
+        try:
+            self.assertEqual(direct._transport._pool._ssl_context.verify_mode, 2)
+        finally:
+            await direct.aclose()
+
+    async def test_fallback_uses_next_protocol_after_failure(self):
+        async def fake_measure(value):
+            if value.startswith(('socks5://', 'socks4://')):
+                return ('failed', None, 'protocol mismatch')
+            return ('ok', 23, '')
+
+        with patch.object(proxy_pool, 'measure', new=AsyncMock(side_effect=fake_measure)) as measure:
+            url, display, result = await proxy_pool.measure_with_fallback('socks5://127.0.0.1:1080')
+        self.assertEqual(url, 'https://127.0.0.1:1080')
+        self.assertEqual(display, 'https://127.0.0.1:1080')
+        self.assertEqual(result, ('ok', 23, ''))
+        self.assertEqual(measure.await_count, 3)
+
+    async def test_http_https_and_socks5_client_schemes_are_accepted(self):
+        for scheme in ('http', 'https', 'socks5'):
+            with self.subTest(scheme=scheme):
+                client = proxy_pool.async_client(f'{scheme}://127.0.0.1:9', trust_env=False)
+                await client.aclose()
+
+    async def test_socks4_transport_sends_request_through_proxy(self):
+        received = {}
+
+        async def handle(reader, writer):
+            try:
+                header = await reader.readexactly(8)
+                self.assertEqual(header[0:2], b'\x04\x01')
+                received['port'] = int.from_bytes(header[2:4], 'big')
+                received['address'] = header[4:8]
+                await reader.readuntil(b'\x00')
+                if header[4:7] == b'\x00\x00\x00':
+                    received['domain'] = await reader.readuntil(b'\x00')
+                writer.write(b'\x00\x5a\x00\x00\x00\x00\x00\x00')
+                await writer.drain()
+                request = await reader.readuntil(b'\r\n\r\n')
+                received['request'] = request
+                writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok')
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        server = await asyncio.start_server(handle, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            async with proxy_pool.async_client(f'socks4://127.0.0.1:{port}', timeout=3) as client:
+                response = await client.get('http://127.0.0.1:8081/resource')
+            self.assertEqual(response.text, 'ok')
+            self.assertEqual(received['address'], b'\x7f\x00\x00\x01')
+            self.assertIn(b'GET /resource HTTP/1.1', received['request'])
+        finally:
+            server.close()
+            await server.wait_closed()
+
     async def test_transient_failure_is_retried_and_can_recover(self):
         first = (('failed', None, 'first failure'), True)
         second = (('ok', 240, ''), False)
@@ -150,6 +252,29 @@ class ProxyMeasurementTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ProxySubscriptionTests(unittest.IsolatedAsyncioTestCase):
+    def test_subscription_count_setting_only_changes_scdn_api_urls(self):
+        with patch.object(proxy_pool, '_subscription_fetch_count', 17):
+            url = proxy_pool.subscription_url_with_count('https://proxy.scdn.io/api/get_proxy.php?protocol=all&count=2')
+            self.assertEqual(url, 'https://proxy.scdn.io/api/get_proxy.php?protocol=all&count=17')
+            regular = 'https://example.com/subscription?token=secret'
+            self.assertEqual(proxy_pool.subscription_url_with_count(regular), regular)
+        self.assertEqual(proxy_pool.subscription_url_with_count(
+            'https://proxy.scdn.io/api/get_proxy.php?protocol=http&count=2', 5),
+            'https://proxy.scdn.io/api/get_proxy.php?protocol=http&count=5')
+
+    def test_api_json_and_bare_ip_port(self):
+        values = proxy_pool.parse_proxy_subscription('{"data":{"proxies":["192.0.2.1:8080","192.0.2.2:1080"]}}')
+        self.assertEqual(set(values), {'socks5://192.0.2.1:8080', 'socks5://192.0.2.2:1080'})
+        values = proxy_pool.parse_proxy_subscription('{"data":{"proxies":["192.0.2.1:8080"]}}', default_scheme='http')
+        self.assertEqual(set(values), {'http://192.0.2.1:8080'})
+        values = proxy_pool.parse_proxy_subscription('{"data":{"proxies":["192.0.2.1:8080"]}}', default_scheme=None)
+        self.assertEqual(set(values), {'socks5://192.0.2.1:8080'})
+        values = proxy_pool.parse_proxy_subscription('{"data":{"proxies":["http://192.0.2.1:8080"]}}')
+        self.assertEqual(set(values), {'http://192.0.2.1:8080'})
+        self.assertEqual(proxy_pool.subscription_default_scheme('proxy.scdn.io', 'protocol=socks4&count=1'), 'socks4')
+        self.assertIsNone(proxy_pool.subscription_default_scheme('proxy.scdn.io', 'protocol=all&count=1'))
+        self.assertIsNone(proxy_pool.subscription_default_scheme('proxy.scdn.io', ''))
+
     def test_subscription_url_display_hides_path_and_token(self):
         _, host, port, display = proxy_pool.parse_subscription_url('https://example.com/private?token=secret')
         self.assertEqual((host, port, display), ('example.com', 443, 'https://example.com'))

@@ -228,7 +228,7 @@ def log_skill_failure(request, status, reason, correlation, exc=None):
 
 
 def redact_identity(text):
-    text = re.sub(r'(?i)(socks5h?://)[^\s/@]+@', r'\1[REDACTED]@', text)
+    text = re.sub(r'(?i)((?:https?|socks4a?|socks5h?)://)[^\s/@]+@', r'\1[REDACTED]@', text)
     return re.sub(r'(?i)([\"\'](?:toy_open_id|toyOpenId)[\"\']\s*:\s*)[\"\'](?:\\.|[^\"\'\\])*[\"\']', r'\1"[REDACTED]"', text)
 
 
