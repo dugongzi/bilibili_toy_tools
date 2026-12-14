@@ -277,6 +277,7 @@ async def recommend(db, creator, scheme, exclude):
     specified_ids = {UUID(item['video_id']) for rule in scheme.rules if rule['kind'] == 'selected' for item in rule['items']}
     specified = list((await db.scalars(select(WorkVideo).where(
         WorkVideo.user_id == creator.user_id, WorkVideo.id.in_(specified_ids),
+        True if scheme.allow_cross_creator else WorkVideo.creator_id == creator.id,
         select(VideoTask.id).where(VideoTask.video_id == WorkVideo.id).exists(),
         WorkVideo.id != exclude if exclude else True))).all()) if specified_ids else []
     target_ids = {video.creator_id for video in specified if video.creator_id != creator.id}

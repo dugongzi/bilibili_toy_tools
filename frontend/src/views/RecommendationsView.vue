@@ -25,8 +25,8 @@ async function refresh() {
 }
 function open(scheme?: RecommendationScheme) {
   editing.value = scheme ?? null
-  draft.value = scheme ? JSON.parse(JSON.stringify({ name: scheme.name, enabled: scheme.enabled, creator_ids: scheme.creator_ids, count: scheme.count, rules: scheme.rules })) : {
-    name: '', enabled: true, creator_ids: [], count: 6,
+  draft.value = scheme ? JSON.parse(JSON.stringify({ name: scheme.name, enabled: scheme.enabled, allow_cross_creator: scheme.allow_cross_creator, creator_ids: scheme.creator_ids, count: scheme.count, rules: scheme.rules })) : {
+    name: '', enabled: true, allow_cross_creator: false, creator_ids: [], count: 6,
     rules: [{ kind: 'latest', probability: 0, quota: 2, limit: 10, days: 7, items: [] },
       { kind: 'hot', probability: 0, quota: 2, limit: 10, days: 7, items: [] },
       { kind: 'selected', probability: 0, quota: 2, limit: 10, days: 7, items: [] }],
@@ -93,12 +93,16 @@ onMounted(() => { void refresh() })
   <div class="recommendations-page">
     <header><div><h1>推荐方案</h1><p>为多位作者配置推荐规则，同一作者最多启用一个方案。</p></div><div class="actions"><button :disabled="busy || loading" @click="refresh">刷新数据</button><button :disabled="busy || loading" @click="open()">新建方案</button></div></header>
     <p v-if="busy" role="status">正在处理…</p><p v-if="error || loadError" class="error" role="alert">{{ error || loadError }}</p><p v-if="notice" role="status">{{ notice }}</p>
-    <section class="panel"><p v-if="!busy && !schemes.length">暂无推荐方案。</p><div class="table-wrap"><table v-if="schemes.length"><thead><tr><th>名称</th><th>状态</th><th>作者</th><th>数量 / 规则</th><th>操作</th></tr></thead><tbody><tr v-for="scheme in schemes" :key="scheme.id"><td>{{ scheme.name }}</td><td>{{ scheme.enabled ? '启用' : '停用' }}</td><td>{{ scheme.creator_ids.map(id => creators.find(creator => creator.id === id)?.name ?? '已删除作者').join('、') }}</td><td>{{ scheme.count }} 条 · {{ scheme.rules.map(rule => `${labels[rule.kind]} ${rule.quota != null ? `${rule.quota} 个` : `${rule.probability}%（旧方案）`}`).join(' / ') }}</td><td><div class="actions"><button :disabled="busy" @click="open(scheme)">编辑</button><button class="danger" :disabled="busy" @click="deleting = scheme; error = ''">删除</button></div></td></tr></tbody></table></div></section>
+    <section class="panel"><p v-if="!busy && !schemes.length">暂无推荐方案。</p><div class="table-wrap"><table v-if="schemes.length"><thead><tr><th>名称</th><th>状态</th><th>作者</th><th>数量 / 规则</th><th>操作</th></tr></thead><tbody><tr v-for="scheme in schemes" :key="scheme.id"><td>{{ scheme.name }}</td><td>{{ scheme.enabled ? '启用' : '停用' }} · {{ scheme.allow_cross_creator ? '允许跨账号' : '仅本账号' }}</td><td>{{ scheme.creator_ids.map(id => creators.find(creator => creator.id === id)?.name ?? '已删除作者').join('、') }}</td><td>{{ scheme.count }} 条 · {{ scheme.rules.map(rule => `${labels[rule.kind]} ${rule.quota != null ? `${rule.quota} 个` : `${rule.probability}%（旧方案）`}`).join(' / ') }}</td><td><div class="actions"><button :disabled="busy" @click="open(scheme)">编辑</button><button class="danger" :disabled="busy" @click="deleting = scheme; error = ''">删除</button></div></td></tr></tbody></table></div></section>
     <section v-if="draft" class="panel" aria-labelledby="editor-title">
       <h2 id="editor-title">{{ editing ? '编辑推荐方案' : '新建推荐方案' }}</h2>
       <form @submit.prevent="save"><fieldset :disabled="busy || loading" class="editor">
         <label>名称<input v-model="draft.name" maxlength="200" required></label>
         <label class="check"><input v-model="draft.enabled" type="checkbox">启用方案</label>
+        <div>
+          <label class="check"><input v-model="draft.allow_cross_creator" type="checkbox">允许推荐其他账号的视频</label>
+          <p>{{ draft.allow_cross_creator ? '指定视频可来自同一工作空间内已配置 Toy 入口的其他账号。最新、热门和补位仍只使用当前账号的视频。' : '只推荐当前 UP 主的视频。其他账号的指定视频会保留在方案中，但不会推送。' }}</p>
+        </div>
         <fieldset class="authors"><legend>作者（可多选，最多 100 位）</legend><label v-for="creator in creators" :key="creator.id" class="check"><input v-model="draft.creator_ids" type="checkbox" :value="creator.id">{{ creator.name }}（{{ creator.uid }}）</label><p v-if="!creators.length">暂无作者，请先导入作者。</p><label v-for="id in draft.creator_ids.filter(id => !creators.some(creator => creator.id === id))" :key="id" class="check error"><input v-model="draft.creator_ids" type="checkbox" :value="id">已删除作者 {{ id }}，请取消勾选</label></fieldset>
         <label>推荐数量（1–12）<input v-model.number="draft.count" type="number" min="1" max="12" step="1" required></label>
         <p :class="quotaTotal === draft.count ? '' : 'error'">固定名额合计 {{ quotaTotal }} 个，需等于每批推荐数量 {{ draft.count }} 个。旧概率方案在编辑时按比例转换为固定名额，保存后生效。</p>
@@ -114,7 +118,7 @@ onMounted(() => { void refresh() })
               <label>权重（1–100）<input v-model.number="item.weight" type="number" min="1" max="100" step="1" required></label><button type="button" class="danger" @click="rule.items.splice(itemIndex, 1)">移除视频</button>
             </div>
             <button type="button" :disabled="rule.items.length >= 100" @click="rule.items.push({ video_id: '', weight: 1 })">添加指定视频</button>
-            <p>指定视频支持同一工作空间内的所有作者，且需已配置任务。跨作者推荐会进入对应作者的资源页。权重影响规则内抽取顺序。</p>
+            <p>指定视频需已配置任务。权重影响规则内的抽取顺序。</p>
             <p v-if="!rule.items.length" class="warning">当前指定视频池为空，此规则不会产生推荐。</p>
           </template>
           <button type="button" class="danger" :disabled="draft.rules.length <= 1" @click="draft.rules.splice(index, 1)">删除规则</button>

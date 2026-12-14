@@ -78,7 +78,7 @@ test('resource preview extracts only a real entry parameter', () => {
   assert.throws(() => entryFromLink('https://example.com/?video_id=123'))
 })
 
-const valid = (): RecommendationInput => ({ name: '推荐', enabled: true, creator_ids: ['creator-a'], count: 3,
+const valid = (): RecommendationInput => ({ name: '推荐', enabled: true, allow_cross_creator: false, creator_ids: ['creator-a'], count: 3,
   rules: [{ kind: 'selected', probability: 100, limit: 10, days: 7, items: [{ video_id: 'video-a', weight: 1 }] }] })
 
 test('analytics query uses backend UUID filters and omits empty filters', () => {

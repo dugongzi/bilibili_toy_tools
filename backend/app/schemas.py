@@ -329,6 +329,7 @@ class RecommendationRule(Input):
 class RecommendationInput(Input):
     name: Name
     enabled: bool
+    allow_cross_creator: bool = False
     creator_ids: list[UUID] = Field(min_length=1, max_length=100)
     count: int = Field(ge=1, le=12, strict=True)
     rules: list[RecommendationRule] = Field(min_length=1, max_length=100)

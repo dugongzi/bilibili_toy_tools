@@ -25,7 +25,7 @@ export interface RecommendationRule {
   items: { video_id: string; weight: number }[]
 }
 export interface RecommendationInput {
-  name: string; enabled: boolean; creator_ids: string[]; count: number; rules: RecommendationRule[]
+  name: string; enabled: boolean; allow_cross_creator: boolean; creator_ids: string[]; count: number; rules: RecommendationRule[]
 }
 export interface RecommendationScheme extends RecommendationInput { id: string; version: number }
 export interface RecommendationResult {

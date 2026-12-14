@@ -111,7 +111,7 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
         for configured in (rule, {**rule, 'quota': 3}):
             with patch.object(growth, 'resource_videos', new=AsyncMock(return_value=[current, other_resource])):
-                recommendations = await growth.recommend(db, creator_row, SimpleNamespace(count=3, rules=[configured]), current.id)
+                recommendations = await growth.recommend(db, creator_row, SimpleNamespace(count=3, allow_cross_creator=False, rules=[configured]), current.id)
             self.assertEqual([item['video_id'] for item in recommendations], [str(other_resource.id)])
             self.assertEqual(recommendations[0]['rule'], 'latest')
         self.assertEqual((await self.client.delete(f'/api/work/recommendations/{scheme["id"]}?version=99')).status_code, 409)
@@ -464,7 +464,7 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         videos = [SimpleNamespace(id=uuid4(), creator_id=creator.id, bvid='BV1234567890', title='Video', cover_url='',
                                   description='', published_at=None, views=0, duration=0, categories=[]) for _ in range(3)]
         db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: videos)))
-        scheme = SimpleNamespace(count=6, rules=[{'kind': 'selected', 'probability': 100, 'limit': 1,
+        scheme = SimpleNamespace(count=6, allow_cross_creator=False, rules=[{'kind': 'selected', 'probability': 100, 'limit': 1,
             'items': [{'video_id': str(v.id), 'weight': i + 1} for i, v in enumerate(videos)]}])
         with patch.object(growth, 'resource_videos', new=AsyncMock(return_value=videos)):
             result = await growth.recommend(db, creator, scheme, None)
@@ -490,7 +490,14 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
                               'items': [{'video_id': other_video['id'], 'weight': 1}]}]}
         response = await self.client.post('/api/work/recommendations', json=payload)
         self.assertEqual(response.status_code, 200, response.text)
-        batch = (await self.client.get(f'/api/public/entry/{entry}/recommendations?placement=claim&exclude_video_id={video["id"]}')).json()
+        scheme = response.json()
+        self.assertFalse(scheme['allow_cross_creator'])
+        url = f'/api/public/entry/{entry}/recommendations?placement=claim&exclude_video_id={video["id"]}'
+        self.assertEqual((await self.client.get(url)).json()['items'], [])
+        updated = await self.client.put(f'/api/work/recommendations/{scheme["id"]}', json={
+            **payload, 'version': scheme['version'], 'allow_cross_creator': True})
+        self.assertEqual(updated.status_code, 200, updated.text)
+        batch = (await self.client.get(url)).json()
         self.assertEqual([item['video_id'] for item in batch['items']], [other_video['id']])
         self.assertFalse(batch['items'][0]['same_creator'])
         self.assertEqual(batch['items'][0]['toy_url'], other['toy_url'] + '&entry=' + batch['items'][0]['entry'])

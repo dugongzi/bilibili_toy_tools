@@ -268,6 +268,7 @@ class RecommendationScheme(Identity, Versioned, Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
     name: Mapped[str] = mapped_column(String(200))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    allow_cross_creator: Mapped[bool] = mapped_column(Boolean, default=False, server_default='false')
     creator_ids: Mapped[list] = mapped_column(JSON)
     count: Mapped[int] = mapped_column(Integer)
     rules: Mapped[list] = mapped_column(JSON)
