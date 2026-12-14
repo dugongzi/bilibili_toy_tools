@@ -25,6 +25,7 @@ type Resource = {
   duration: number | string;
   categories: string[]
   entry?: string
+  toy_url?: string
 }
 type Creator = { uid: number | string; name: string; avatar_url: string; signature: string }
 type Promo = {
@@ -90,6 +91,7 @@ type RecommendationItem = {
   cover_url: string;
   same_creator?: boolean;
   entry?: string
+  toy_url?: string
 }
 type RecommendationBatch = {
   scheme_id: string | null;
@@ -278,8 +280,12 @@ async function openRecommended(placement: Placement, resource: Resource, exclude
   if (recommendationExpired(recommendationBatches.value[key])) await loadRecommendations(placement, exclude)
   const metadata = recommendationMetadata(placement, resource, exclude)
   if (resource.entry && /^[A-Za-z0-9_-]{16}$/.test(resource.entry)) {
+    if (!resource.toy_url) return
+    const target = new URL(resource.toy_url)
+    if (target.protocol !== 'https:' && !(target.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname))) return
+    if (target.searchParams.get('entry') !== resource.entry) return
     if (metadata) await track('recommendation_click', resource.id, metadata)
-    window.location.assign(`/?entry=${encodeURIComponent(resource.entry)}`)
+    window.location.assign(target.href)
     return
   }
   openModal(resource)
@@ -527,14 +533,17 @@ function checkStatus(status: string) {
 async function checkEligibility(bvid: string, uid: string) {
   await ensureSdk()
   const metadata = (window as Window & { __TOY_META__?: { author_mid?: unknown } }).__TOY_META__
-  const configuredUid = String(import.meta.env.VITE_TOY_AUTHOR_UID || '').trim()
-  const hostUid = metadata?.author_mid == null ? '' : String(metadata.author_mid)
-  if ((hostUid && hostUid !== uid) || (configuredUid && configuredUid !== uid)) {
+  const hostUid = String(metadata?.author_mid ?? '').trim()
+  if (!/^[1-9]\d*$/.test(uid)) throw new Error('资源所属账号的 UID 无效，请联系资源提供者。')
+  if (hostUid && hostUid !== uid) {
     throw new Error('当前宿主作者与资源作者不匹配，请从对应作者的 Toy 入口领取。')
   }
-  if (!hostUid && !/^[1-9]\d*$/.test(configuredUid)) {
-    throw new Error('尚未配置 Toy 作者 UID，无法确认关注检测对应的作者，请联系资源提供者。')
-  }
+  // relation() 只查询当前 Toy 作者，先确认该视频属于当前 Toy 的可查询范围。
+  const actions = await withTimeout(video.actions({videos: [{bvid}]}))
+  if (actions.status !== 'partial') checkStatus(actions.status)
+  const item = actions.items?.find(item => item.bvid === bvid)
+  if (!item) throw new Error('未获取到当前视频的互动记录，请重新检测。')
+  checkStatus(item.status)
   const relation = await withTimeout(author.relation())
   checkStatus(relation.status)
   if (!relation.data || typeof relation.data.isFollowing !== 'boolean' || typeof relation.data.isAuthor !== 'boolean') {
@@ -547,11 +556,6 @@ async function checkEligibility(bvid: string, uid: string) {
     favorited: true,
     is_author: true
   }
-  const actions = await withTimeout(video.actions({videos: [{bvid}]}))
-  if (actions.status !== 'partial') checkStatus(actions.status)
-  const item = actions.items?.find(item => item.bvid === bvid)
-  if (!item) throw new Error('未获取到当前视频的互动记录，请重新检测。')
-  checkStatus(item.status)
   if (typeof item.liked !== 'boolean' || typeof item.favorited !== 'boolean'
       || typeof item.coinCount !== 'number' || !Number.isFinite(item.coinCount) || item.coinCount < 0) {
     throw new Error('视频互动状态字段缺失，请重新检测。')

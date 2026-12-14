@@ -32,7 +32,7 @@ export function recommendationItems(items, resources, exclude) {
     seen.add(item.video_id)
     return true
   }).map(item => resources.find(resource => resource.id === item.video_id) || (
-    (item.same_creator === false && /^[A-Za-z0-9_-]{16}$/.test(item.entry || '')) ||
+    (item.same_creator === false && item.toy_url && /^[A-Za-z0-9_-]{16}$/.test(item.entry || '')) ||
     (item.same_creator === true && Array.isArray(item.categories))
       ? {...item, id: item.video_id} : undefined
   )).filter(Boolean)
