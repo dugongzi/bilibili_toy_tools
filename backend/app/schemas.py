@@ -165,6 +165,24 @@ class VideoImport(Input):
 
 
 class CreatorUpdate(Input):
+    toy_url: str | None = Field(default=None, max_length=2048)
+
+    @field_validator('toy_url')
+    @classmethod
+    def validate_toy_url(cls, value):
+        if not value:
+            return None
+        from urllib.parse import parse_qs
+        parsed = urlsplit(value)
+        if (not parsed.hostname or parsed.username is not None or parsed.password is not None
+                or '\\' in value or '#' in value or any(c.isspace() or ord(c) < 32 for c in value)
+                or 'entry' in parse_qs(parsed.query, keep_blank_values=True)):
+            raise ValueError('请填写不带凭据、片段或 entry 参数的 Toy 入口地址')
+        parsed.port
+        if parsed.scheme != 'https' and not (parsed.scheme == 'http' and parsed.hostname in ('localhost', '127.0.0.1', '::1')):
+            raise ValueError('公网 Toy 地址必须使用 HTTPS')
+        return value
+
     version: int = Field(ge=1)
     name: Name
     followers: Count = 0

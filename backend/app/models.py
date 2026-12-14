@@ -99,6 +99,7 @@ class BenchmarkVideoCategory(Identity, Versioned, Base):
 
 class WorkCreator(Identity, Versioned, CreatorProfile, Base):
     __tablename__ = 'work_creators'
+    toy_url: Mapped[str | None] = mapped_column(String(2048))
     __table_args__ = (UniqueConstraint('user_id', 'uid'), UniqueConstraint('id', 'user_id', name='uq_work_creators_id_user_id'), CheckConstraint('followers >= 0'))
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id'), index=True)
     uid: Mapped[str] = mapped_column(String(32))

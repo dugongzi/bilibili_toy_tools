@@ -279,6 +279,11 @@ async def recommend(db, creator, scheme, exclude):
         WorkVideo.user_id == creator.user_id, WorkVideo.id.in_(specified_ids),
         select(VideoTask.id).where(VideoTask.video_id == WorkVideo.id).exists(),
         WorkVideo.id != exclude if exclude else True))).all()) if specified_ids else []
+    target_ids = {video.creator_id for video in specified if video.creator_id != creator.id}
+    destinations = dict((await db.execute(select(WorkCreator.id, WorkCreator.toy_url).where(
+        WorkCreator.user_id == creator.user_id, WorkCreator.id.in_(target_ids),
+        WorkCreator.toy_url.is_not(None)))).all()) if target_ids else {}
+    specified = [v for v in specified if v.creator_id == creator.id or v.creator_id in destinations]
     pools = []
     for rule in scheme.rules:
         if rule['kind'] == 'latest':
@@ -306,7 +311,7 @@ async def recommend(db, creator, scheme, exclude):
                       'cover_url': video.cover_url, 'rule': 'latest'})
         used.add(str(video.id))
     from app.api.routes import public_resource
-    from app.services.resource_entry_service import create_entry
+    from app.services.resource_entry_service import create_entry, entry_url
     by_id = {str(video.id): video for video in [*videos, *specified]}
     for item in items:
         video = by_id[item['video_id']]
@@ -314,6 +319,7 @@ async def recommend(db, creator, scheme, exclude):
         item['same_creator'] = video.creator_id == creator.id
         if not item['same_creator']:
             item['entry'] = await create_entry(video, db)
+            item['toy_url'] = entry_url(destinations[video.creator_id], item['entry'])
     return items
 
 

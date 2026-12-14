@@ -412,9 +412,13 @@ async def public_creator_data(creator, db, page=1, page_size=6, search='', categ
 @router.post('/api/work/videos/{video_id}/resource-link')
 async def create_resource_link(video_id: UUID, actor: Actor, db: DB):
     video = await lookup(db, WorkVideo, video_id, actor)
+    toy_url = await db.scalar(select(WorkCreator.toy_url).where(
+        WorkCreator.id == video.creator_id, WorkCreator.user_id == actor.id))
+    if not toy_url:
+        raise HTTPException(422, '请先在账号管理中编辑该 UP 主，填写 Toy 入口地址')
     code = await resource_entry_service.create_entry(video, db)
     await db.commit()
-    return {'url': f'{settings.public_frontend_url}/?entry={code}'}
+    return {'url': resource_entry_service.entry_url(toy_url, code)}
 
 
 @router.get('/api/public/entry')
@@ -456,6 +460,10 @@ async def get_creator(space: Space, identity: UUID, actor: Actor, db: DB):
 async def update_creator(space: Space, identity: UUID, payload: CreatorUpdate, actor: Actor, db: DB):
     row = await lookup(db, WorkCreator if space == 'work' else BenchmarkCreator, identity, actor, True)
     version_check(row, payload.version)
+    if 'toy_url' in payload.model_fields_set:
+        if space != 'work':
+            raise HTTPException(422, '仅工作空间账号可配置 Toy 入口')
+        row.toy_url = payload.toy_url
     row.name, row.followers = payload.name, payload.followers
     if 'category_ids' in payload.model_fields_set:
         row.categories = await categories_for(db, payload.category_ids, space, 'creator', actor)

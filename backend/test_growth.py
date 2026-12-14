@@ -19,6 +19,11 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
 
     async def resource(self):
         creator = await self.create_creator('work')
+        response = await self.client.put(f"/api/work/creators/{creator['id']}", json={
+            'version': creator['version'], 'name': creator['name'],
+            'toy_url': f"https://example.com/toy/{creator['uid']}?source=app"})
+        self.assertEqual(response.status_code, 200, response.text)
+        creator = response.json()
         video = await self.create_video(creator, 'work')
         response = await self.client.post(f'/api/work/videos/{video["id"]}/tasks', json={'kind': 'cloud_drive', 'title': 'File'})
         self.assertEqual(response.status_code, 200, response.text)
@@ -488,6 +493,7 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         batch = (await self.client.get(f'/api/public/entry/{entry}/recommendations?placement=claim&exclude_video_id={video["id"]}')).json()
         self.assertEqual([item['video_id'] for item in batch['items']], [other_video['id']])
         self.assertFalse(batch['items'][0]['same_creator'])
+        self.assertEqual(batch['items'][0]['toy_url'], other['toy_url'] + '&entry=' + batch['items'][0]['entry'])
         target = (await self.client.get('/api/public/entry', params={'entry': batch['items'][0]['entry']})).json()
         self.assertEqual(target['from_bvid'], other_video['bvid'])
         event = {'event': 'recommendation_click', 'visitor_id': str(uuid4()), 'event_id': str(uuid4()),
