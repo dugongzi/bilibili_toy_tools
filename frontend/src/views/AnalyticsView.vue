@@ -5,7 +5,7 @@ import {useRoute} from 'vue-router'
 import AnalyticsChart from '../components/AnalyticsChart.vue'
 import AnalyticsRecords from '../components/AnalyticsRecords.vue'
 import { request } from '../utils/api'
-import {distributionChart, horizontalChart, timeChart} from '../utils/analytics-charts'
+import {distributionChart, horizontalChart, timeChart, usageChart} from '../utils/analytics-charts'
 import { creators, videos, refreshWorkData, loadError, errorMessage } from '../utils/demo'
 import { analyticsQuery, eventLabels, analyticsTrend, type Analytics, type EventName, type RecommendationScheme } from '../utils/growth'
 
@@ -61,7 +61,7 @@ const repeatOption = computed(() => distributionChart(data.value ? [
   {name: '期间内重复领取', value: data.value.repeat_claims.repeat_events},
   {name: '身份缺失，无法去重', value: data.value.repeat_claims.unknown_events},
 ] : []))
-const usageOption = computed(() => horizontalChart(claimStages.map(stage => ({name: eventLabels[stage], value: data.value?.claim_cohort.stages[stage] ?? 0})), '发生该行为的领取记录'))
+const usageOption = computed(() => data.value ? usageChart(data.value, claimStages) : {})
 const eventOption = computed(() => horizontalChart(Object.entries(eventLabels).map(([key, name]) => ({name, value: data.value?.totals[key as EventName]?.count ?? 0})), '次数'))
 const hourlyOption = computed(() => {
   const rows = data.value?.hourly ?? []
@@ -160,7 +160,7 @@ onBeforeUnmount(() => { generation++ })
         <article class="panel wide"><div class="section-heading"><h2>访问与领取趋势</h2><div class="detail-controls"><button :aria-pressed="trendMetric === 'count'" @click="trendMetric = 'count'">次数</button><button :disabled="!data.identity_available" :aria-pressed="trendMetric === 'visitors'" @click="trendMetric = 'visitors'">访客 UV</button></div></div><AnalyticsChart :option="trendOption" :height="245" label="每日访问与领取趋势" /></article>
         <article class="panel"><div class="section-heading"><h2>领取表现</h2><small>次数</small></div><AnalyticsChart :option="overviewOption" :height="245" label="访问、领取成功、失败次数对比" /></article>
         <article class="panel wide"><div class="section-heading"><h2>视频领取排行</h2><small>按人数 · 点击条形查记录</small></div><div class="chart-scroll"><AnalyticsChart v-if="data.ranking.length" :option="fullRankingOption" :height="Math.max(260, data.ranking.length * 35)" label="视频领取人数排行" @select="selectRank($event)" /><p v-else class="empty-state">暂无领取记录</p></div></article>
-        <article class="panel"><div class="section-heading"><h2>领取后使用</h2><small>{{ format(data.claim_cohort.claims) }} 次领取</small></div><AnalyticsChart :option="usageOption" :height="260" label="按领取记录去重的后续行为" /><p class="mini-note">各行为独立统计，历史记录缺少领取 ID 时无法关联。</p></article>
+        <article class="panel"><div class="section-heading"><h2>领取后使用</h2><small>{{ format(data.claim_cohort.claims) }} 次领取</small></div><AnalyticsChart :option="usageOption" :height="260" label="已收到事件次数和已关联领取记录数对比" /><p class="mini-note">事件次数表示实际收到的上报，包含重复点击。关联记录数按领取 ID 去重，缺少 ID 时为 0，不表示事件未收到。</p></article>
         <article class="panel"><h2>失败原因</h2><AnalyticsChart v-if="data.failures.some(row => row.count)" :option="failureOption" :height="260" label="领取失败原因占比" /><p v-else class="empty-state">暂无失败上报</p><p class="mini-note">仅包含客户端成功上报的失败。</p></article>
         <article class="panel"><h2>领取渠道占比</h2><AnalyticsChart v-if="data.channels.some(row => row.claims)" :option="channelOption" :height="260" label="领取渠道环形图" /><p v-else class="empty-state">暂无渠道领取数据</p></article>
         <article class="panel"><h2>首次与重复领取</h2><AnalyticsChart v-if="data.totals.claim_success.count" :option="repeatOption" :height="260" label="首次、重复及身份缺失领取构成" /><p v-else class="empty-state">暂无领取记录</p><p class="mini-note">首次指所选期间内同视频同匿名访客首次出现。</p></article>

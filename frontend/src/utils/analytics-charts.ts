@@ -1,7 +1,20 @@
 import type {EChartsOption} from 'echarts'
+import {eventLabels, type Analytics, type EventName} from './growth.ts'
 
 export interface ChartValue {name: string; value: number; id?: string}
 const colors = ['#168aa3', '#4cbaa8', '#6386cd', '#e6b45b', '#cd7f83', '#8c83be', '#76adcd']
+export function usageChart(data: {totals: Partial<Analytics['totals']>; claim_cohort: Analytics['claim_cohort']}, stages: readonly EventName[]): EChartsOption {
+  const option = horizontalChart(stages.map(event => ({name: eventLabels[event], value: data.totals[event]?.count ?? 0})), '已收到事件次数')
+  return {
+    ...option,
+    grid: {left: 12, right: 45, top: 12, bottom: 55, containLabel: true},
+    legend: {bottom: 0, data: ['已收到事件次数', '已关联领取记录数'], textStyle: {fontSize: 11}},
+    series: [
+      {name: '已收到事件次数', type: 'bar', barMaxWidth: 16, label: {show: true, position: 'right'}, data: stages.map(event => data.totals[event]?.count ?? 0)},
+      {name: '已关联领取记录数', type: 'bar', barMaxWidth: 16, label: {show: true, position: 'right'}, data: stages.map(event => data.claim_cohort.stages[event] ?? 0)},
+    ],
+  }
+}
 export function distributionChart(values: ChartValue[]): EChartsOption {
   return {
     color: colors,

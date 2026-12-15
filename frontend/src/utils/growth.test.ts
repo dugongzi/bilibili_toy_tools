@@ -6,7 +6,16 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { eventTimestamp } from './growth.ts'
 import { analyticsCsv } from './analytics-export.ts'
-import {distributionChart, horizontalChart, timeChart} from './analytics-charts.ts'
+import {distributionChart, horizontalChart, timeChart, usageChart} from './analytics-charts.ts'
+
+test('received download and copy counts remain visible when claim linkage is missing', () => {
+  const data = {totals: {download_click: {count: 1, visitors: 1}, prompt_copy: {count: 1, visitors: 1}, skill_read: {count: 1, visitors: 1}},
+    claim_cohort: {claims: 1, stages: {download_click: 0, prompt_copy: 0, skill_read: 1}}}
+  const chart = usageChart(data, ['download_click', 'prompt_copy', 'skill_read']) as any
+  assert.deepEqual(chart.series[0].data, [1, 1, 1])
+  assert.deepEqual(chart.series[1].data, [0, 0, 1])
+  assert.equal(chart.series[0].name, '已收到事件次数')
+})
 
 test('distribution charts exclude zero slices while comparison charts retain zero values and record IDs', () => {
   const values = [{name: 'A', value: 3, id: 'video-a'}, {name: 'B', value: 0, id: 'video-b'}]
