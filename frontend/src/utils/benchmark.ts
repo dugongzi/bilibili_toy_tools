@@ -12,7 +12,7 @@ export interface BenchmarkVideo extends VideoProfile {
 }
 export interface BenchmarkSummary {
   creator_count: number; video_count: number; views: number; likes: number;
-  creators: { id: string; uid: string; video_count: number; views: number }[]
+  creators: { id: string; uid: string; video_count: number; views: number; likes?: number; average_views: number; average_engagement_rate: number | null }[]
 }
 export function creatorName(creator: BenchmarkCreator) { return creator.createdByName }
 export function normalizeUid(uid: string) { return uid.replace(/^0+(?=\d)/, '') }

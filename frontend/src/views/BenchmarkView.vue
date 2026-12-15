@@ -45,10 +45,18 @@ const selectedUid = computed({
 const videoPage = ref(1)
 const sortBy = ref('published_at')
 const sortDirection = ref('desc')
+const videoDateFrom = ref('')
+const videoDateTo = ref('')
+const videoMinViews = ref('')
+const videoMaxViews = ref('')
+const videoMinViewsDraft = ref('')
+const videoMaxViewsDraft = ref('')
+const videoDateError = ref('')
 const creatorPage = ref(1)
 const creatorSearch = ref('')
 const adderSearch = ref('')
 const filteredVideos = computed(() => benchmarkVideos.value)
+const displayedVideoRange = computed(() => videoTotal.value === 0 ? '0 条' : `${(videoPage.value - 1) * 50 + 1}–${Math.min(videoPage.value * 50, videoTotal.value)} 条，共 ${videoTotal.value.toLocaleString('zh-CN')} 条`)
 const filteredCreators = computed(() => benchmarkCreators.value.filter(creator =>
   (!creatorFilter.value || creatorFilter.value === 'mine' && creator.createdBy === benchmarkIdentity.value.id || creator.createdBy === creatorFilter.value)
   && (!categoryFilter.value || creator.categoryIds.includes(categoryFilter.value))
@@ -58,6 +66,9 @@ const pagedCreators = computed(() => filteredCreators.value.slice((creatorPage.v
 watch([creatorSearch, creatorFilter, categoryFilter], () => { creatorPage.value = 1 })
 watch(() => filteredCreators.value.length, count => { creatorPage.value = Math.max(1, Math.min(creatorPage.value, Math.ceil(count / 50))) })
 const accountStats = computed(() => new Map(summary.value?.creators.map(item => [item.uid, item]) ?? []))
+const rankedCreators = computed(() => [...benchmarkCreators.value].sort((left, right) =>
+  (accountStats.value.get(right.uid)?.average_views ?? 0) - (accountStats.value.get(left.uid)?.average_views ?? 0)))
+const topBenchmarkVideos = computed(() => [...benchmarkVideos.value].sort((left, right) => right.views - left.views).slice(0, 10))
 const creatorNames = computed(() => new Map(benchmarkCreators.value.map(creator => [creator.uid, creator.name])))
 const adders = computed(() => [...new Map(benchmarkCreators.value.map(creator => [creator.createdBy, { id: creator.createdBy, name: creatorName(creator) }])).values()].filter(item => item.id === creatorFilter.value || `${item.name} ${item.id}`.toLocaleLowerCase().includes(adderSearch.value.trim().toLocaleLowerCase())))
 const metrics = computed(() => [
@@ -129,7 +140,13 @@ async function refreshVideos() {
   const sequence = ++videoLoadSequence
   loading.value = true
   try {
-    await loadVideos(videoPage.value, { uid: selectedUid.value, search: search.value.trim(), sort: sortBy.value, direction: sortDirection.value, ...(videoCategoryFilter.value ? { category_id: videoCategoryFilter.value } : {}) })
+    const parameters: Record<string, string | number> = { uid: selectedUid.value, search: search.value.trim(), sort: sortBy.value, direction: sortDirection.value }
+    if (videoCategoryFilter.value) parameters.category_id = videoCategoryFilter.value
+    if (videoDateFrom.value) parameters.published_from = new Date(`${videoDateFrom.value}T00:00:00`).toISOString()
+    if (videoDateTo.value) parameters.published_to = new Date(`${videoDateTo.value}T23:59:59.999`).toISOString()
+    if (videoMinViews.value) parameters.min_views = videoMinViews.value
+    if (videoMaxViews.value) parameters.max_views = videoMaxViews.value
+    await loadVideos(videoPage.value, parameters)
     if (sequence === videoLoadSequence && !resourceErrors.value['视频'] && videoPage.value > 1 && (videoPage.value - 1) * 50 >= videoTotal.value) {
       videoPage.value = Math.max(1, Math.ceil(videoTotal.value / 50))
       await refreshVideos()
@@ -154,6 +171,40 @@ function searchVideos() {
   search.value = videoSearchDraft.value.trim()
   applyVideoFilters()
 }
+function applyAdvancedVideoFilters() {
+  videoDateError.value = ''
+  if (videoDateFrom.value && videoDateTo.value && videoDateFrom.value > videoDateTo.value) {
+    videoDateError.value = '开始日期不能晚于结束日期。'
+    return
+  }
+  const minViews = videoMinViewsDraft.value.trim()
+  const maxViews = videoMaxViewsDraft.value.trim()
+  if ([minViews, maxViews].some(value => value && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))))) {
+    videoDateError.value = '播放量范围请填写有效的非负整数。'
+    return
+  }
+  if (minViews && maxViews && Number(minViews) > Number(maxViews)) {
+    videoDateError.value = '最低播放量不能大于最高播放量。'
+    return
+  }
+  videoMinViews.value = minViews
+  videoMaxViews.value = maxViews
+  applyVideoFilters()
+}
+function resetAdvancedVideoFilters() {
+  videoDateFrom.value = ''
+  videoDateTo.value = ''
+  videoMinViews.value = ''
+  videoMaxViews.value = ''
+  videoMinViewsDraft.value = ''
+  videoMaxViewsDraft.value = ''
+  videoDateError.value = ''
+  applyVideoFilters()
+}
+const videoSnapshotTime = computed(() => {
+  const timestamps = filteredVideos.value.map(video => video.metadata_synced_at).filter((value): value is string => Boolean(value)).sort()
+  return timestamps.length ? new Date(timestamps[timestamps.length - 1]).toLocaleString('zh-CN') : ''
+})
 watch([selectedUid, sortBy, sortDirection, videoCategoryFilter], applyVideoFilters)
 watch(videoPage, () => { if (page.value === 'videos') void refreshVideos() })
 watch(page, () => { if (page.value === 'videos') void refreshVideos() })
@@ -299,7 +350,8 @@ onBeforeUnmount(() => {
     <fieldset :disabled="busy" style="border: 0; padding: 0; margin: 0; min-width: 0">
     <template v-if="page === 'dashboard'">
       <div class="metrics"><section v-for="metric in metrics" :key="metric.title" class="panel metric"><h2>{{ metric.title }}</h2><strong>{{ metric.value?.toLocaleString('zh-CN') ?? '—' }}</strong></section></div>
-      <section class="panel"><h2>对标账号表现 · 已收录视频统计快照</h2><p class="snapshot-note">仅统计服务端已收录视频的最近保存数据，不代表 UP 主全部投稿的实时总量。</p><div class="table-wrap"><table><thead><tr><th>UP 主</th><th>粉丝</th><th>本地收录数</th><th>累计播放</th></tr></thead><tbody><tr v-for="creator in benchmarkCreators" :key="creator.uid"><td>{{ creator.name }}</td><td>{{ creator.followers.toLocaleString('zh-CN') }}</td><td>{{ accountStats.get(creator.uid)?.video_count ?? '—' }}</td><td>{{ accountStats.get(creator.uid)?.views.toLocaleString('zh-CN') ?? '—' }}</td></tr></tbody></table></div></section>
+      <section class="panel"><h2>对标账号表现 · 已收录视频统计快照</h2><p class="snapshot-note">仅统计服务端已收录视频的最近保存数据，不代表 UP 主全部投稿的实时总量。账号平均播放和互动率仅按本地已收录视频计算，样本可能不完整。互动率 =（点赞 + 收藏 + 投币 + 评论 + 分享）÷ 播放量。账号与视频数据均为最近同步快照。</p><div class="table-wrap"><table><thead><tr><th>UP 主</th><th>粉丝</th><th>B站投稿</th><th>本地收录</th><th>收录视频播放合计</th><th>收录视频平均播放</th><th>收录视频互动率</th><th>资料更新时间</th></tr></thead><tbody><tr v-for="creator in rankedCreators" :key="creator.uid"><td>{{ creator.name }}</td><td>{{ creator.followers.toLocaleString('zh-CN') }}</td><td>{{ creator.archive_count.toLocaleString('zh-CN') }}</td><td>{{ accountStats.get(creator.uid)?.video_count ?? '—' }}</td><td>{{ accountStats.get(creator.uid)?.views.toLocaleString('zh-CN') ?? '—' }}</td><td>{{ accountStats.get(creator.uid)?.average_views.toLocaleString('zh-CN') ?? '—' }}</td><td>{{ accountStats.get(creator.uid)?.average_engagement_rate == null ? '—' : `${accountStats.get(creator.uid)!.average_engagement_rate}%` }}</td><td>{{ creator.profile_synced_at ? new Date(creator.profile_synced_at).toLocaleString('zh-CN') : '尚未同步' }}</td></tr></tbody></table></div></section>
+      <section class="panel ranking-panel"><div class="section-heading"><div><h2>热门对标视频</h2><p class="snapshot-note">从当前已加载的最近 50 条视频中按播放量排序，统计值为同步快照。</p></div><RouterLink class="action-link" to="/benchmark/videos">查看全部视频</RouterLink></div><div class="table-wrap"><table><thead><tr><th>排名</th><th>视频</th><th>UP 主</th><th>播放</th><th>点赞</th><th>互动率</th></tr></thead><tbody><tr v-for="(video, index) in topBenchmarkVideos" :key="video.id"><td>{{ index + 1 }}</td><td><button class="text-button ranking-video-link" type="button" @click="selectedVideo = video">{{ video.title }}</button></td><td>{{ creatorNames.get(video.uid) }}</td><td>{{ video.views.toLocaleString('zh-CN') }}</td><td>{{ video.likes.toLocaleString('zh-CN') }}</td><td>{{ video.views ? `${((video.likes + video.favorite + video.coin + video.reply + video.share) * 100 / video.views).toFixed(2)}%` : '—' }}</td></tr></tbody></table></div><p v-if="!topBenchmarkVideos.length" class="empty-state">尚无可展示的视频，请先导入或同步对标视频。</p></section>
     </template>
     <section v-else-if="page === 'accounts'" class="panel accounts-panel">
       <div class="section-heading accounts-heading"><div><h2>对标 UP 主列表</h2><p class="snapshot-note">{{ filteredCreators.length }} 位账号 · 展示粉丝、投稿表现与本地收录情况</p></div></div>
@@ -325,6 +377,8 @@ onBeforeUnmount(() => {
         <label>排序字段<select v-model="sortBy"><option value="published_at">发布时间</option><option value="views">播放量</option><option value="likes">点赞数</option><option value="favorite">收藏数</option></select></label>
         <label>排序方向<select v-model="sortDirection"><option value="desc">{{ sortBy === 'published_at' ? '最新优先' : '从高到低' }}</option><option value="asc">{{ sortBy === 'published_at' ? '最早优先' : '从低到高' }}</option></select></label>
       </div>
+      <details class="advanced-video-filters"><summary>发布日期与播放量筛选</summary><div class="filters advanced-filter-fields"><label>发布开始日期<input v-model="videoDateFrom" type="date"></label><label>发布结束日期<input v-model="videoDateTo" type="date"></label><label>最低播放量<input v-model="videoMinViewsDraft" type="number" min="0" step="1" inputmode="numeric" placeholder="不限"></label><label>最高播放量<input v-model="videoMaxViewsDraft" type="number" min="0" step="1" inputmode="numeric" placeholder="不限"></label><button class="primary-button" type="button" @click="applyAdvancedVideoFilters">应用筛选</button><button class="secondary-button" type="button" @click="resetAdvancedVideoFilters">清除范围</button></div><p v-if="videoDateError" class="filter-error" role="alert">{{ videoDateError }}</p></details>
+      <p class="snapshot-note video-result-summary">{{ displayedVideoRange }}<span v-if="videoSnapshotTime"> · 当前页最近一次详情同步 {{ videoSnapshotTime }}</span> · 播放量为同步时的 B 站快照</p>
       <p v-if="resourceErrors['视频']" class="snapshot-note">当前显示上次成功加载的视频，可能与当前筛选不同，请重试。</p>
       <div v-if="filteredVideos.length" class="table-wrap"><table><thead><tr><th>视频</th><th>自定义分类</th><th>UP 主</th><th>核心统计</th><th>发布时间</th><th>操作</th></tr></thead><tbody><tr v-for="video in filteredVideos" :key="video.id"><td><div class="video-cell"><span class="video-cover"><img v-if="video.cover_url && !failedImages[video.cover_url]" :src="video.cover_url" :alt="video.title" referrerpolicy="no-referrer" @error="failedImages[video.cover_url] = true"><span v-else>暂无封面</span><small>{{ formatDuration(video.duration) }}</small></span><div class="video-info"><strong>{{ video.title }}</strong><span>{{ video.bvid }} · B站分区 {{ video.category }}</span><span>数据同步 {{ video.metadata_synced_at ? new Date(video.metadata_synced_at).toLocaleString('zh-CN') : '暂无记录' }}</span></div></div></td><td><span v-for="id in video.categoryIds" :key="id" class="category-chip">{{ benchmarkVideoCategories.find(category => category.id === id)?.name }}</span><span v-if="!video.categoryIds.length">—</span></td><td>{{ creatorNames.get(video.uid) }}</td><td><div class="core-stats"><span>播放 {{ video.views.toLocaleString('zh-CN') }} · 点赞 {{ video.likes.toLocaleString('zh-CN') }}</span><span>收藏 {{ video.favorite.toLocaleString('zh-CN') }} · 投币 {{ video.coin.toLocaleString('zh-CN') }}</span><span>弹幕 {{ video.danmaku.toLocaleString('zh-CN') }} · 评论 {{ video.reply.toLocaleString('zh-CN') }} · 分享 {{ video.share.toLocaleString('zh-CN') }}</span></div></td><td>{{ new Date(video.publishedAt).toLocaleString('zh-CN') }}</td><td><button class="text-button more-button" type="button" :aria-label="`${video.title}的更多操作`" :aria-expanded="menuVideo?.id === video.id" aria-controls="benchmark-video-menu" @click.stop="toggleVideoMenu(video, $event)">⋯</button></td></tr></tbody></table></div>
       <p v-else-if="!loading && !resourceErrors['视频']" class="empty-state" role="status">没有找到匹配的视频，请调整 UP 主或搜索关键词。</p>
@@ -468,6 +522,15 @@ onBeforeUnmount(() => {
 .filters.video-filters { margin: 0; padding-bottom: 18px; border-bottom: 1px solid #f0f1f5; }
 .filters.video-sort { margin: 18px 0; }
 .video-sort select { width: 180px; }
+.advanced-video-filters { margin: 0 0 14px; padding: 12px 14px; border: 1px solid #e6edf0; border-radius: 7px; background: #fbfdfe; }
+.advanced-video-filters > summary { color: #56616b; font-size: 12px; font-weight: 700; cursor: pointer; }
+.advanced-filter-fields { margin-bottom: 0; }
+.advanced-filter-fields label { color: #687482; }
+.advanced-filter-fields input { width: 180px; }
+.filter-error { margin-top: 10px; color: #9a3a3a; font-size: 12px; }
+.video-result-summary { margin: 10px 0; }
+.ranking-panel { margin-top: 24px; }
+.ranking-video-link { max-width: min(460px, 45vw); overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .import-video-dialog select { box-sizing: border-box; min-height: 37px; padding: 0 10px; border: 1px solid #e9ebf0; border-radius: 6px; color: #555b69; background: white; font: inherit; }
 .dialog.import-video-dialog form input, .dialog.import-video-dialog select, .dialog.import-video-dialog textarea { width: 100%; min-width: 0; }
 .dialog.import-video-dialog textarea { box-sizing: border-box; padding: 10px; border: 1px solid #e9ebf0; border-radius: 6px; color: #555b69; background: white; font: inherit; resize: vertical; }
