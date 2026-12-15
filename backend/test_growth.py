@@ -29,6 +29,156 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return creator, video
 
+    async def test_timestamp_event_details_filters_pagination_and_isolation(self):
+        from datetime import datetime, timezone, timedelta
+        from app.models import WorkVideo
+        from app.services import growth_service as growth
+        from uuid import UUID
+        creator, video = await self.resource()
+        when = (datetime.now(timezone.utc) - timedelta(seconds=1)).replace(microsecond=123456)
+        async with self.factory() as db:
+            row = await db.get(WorkVideo, UUID(video['id']))
+            with patch.object(growth, 'utcnow', return_value=when):
+                for event in ('claim_success', 'claim_success', 'page_view'):
+                    await growth.record_event(db, row, event)
+            await db.commit()
+        path = '/api/work/analytics/events'
+        params = {'event': 'claim_success', 'video_id': video['id'], 'creator_id': creator['id'], 'limit': 1}
+        first = (await self.client.get(path, params=params)).json()
+        self.assertTrue(first['has_more'])
+        item = first['items'][0]
+        self.assertEqual(datetime.fromisoformat(item['timestamp']), when)
+        self.assertEqual(item['bvid'], video['bvid'])
+        self.assertEqual(item['title'], video['title'])
+        self.assertEqual(item['event'], 'claim_success')
+        self.assertNotIn('visitor_hash', item)
+        second = (await self.client.get(path, params={**params, 'offset': 1})).json()
+        self.assertFalse(second['has_more'])
+        self.assertNotEqual(second['items'][0]['event_id'], item['event_id'])
+        empty = (await self.client.get(path, params={'video_id': str(uuid4())})).json()
+        self.assertEqual(empty['items'], [])
+        for invalid in ({'event': 'invalid'}, {'offset': -1}, {'limit': 201}, {'days': 2}):
+            self.assertEqual((await self.client.get(path, params=invalid)).status_code, 422)
+        await self.switch_user()
+        self.assertEqual((await self.client.get(path)).json()['items'], [])
+
+    async def test_event_sources_snapshot_cursor_and_failure_reason(self):
+        from datetime import timedelta
+        from uuid import UUID
+        from app.models import WorkVideo
+        from app.services import growth_service as growth
+        _, video = await self.resource()
+        async with self.factory() as db:
+            row = await db.get(WorkVideo, UUID(video['id']))
+            original_title = row.title
+            for i in range(3):
+                with patch.object(growth, 'utcnow', return_value=growth.utcnow() - timedelta(seconds=10 - i)):
+                    await growth.record_event(db, row, 'video_view')
+            await growth.record_event(db, row, 'claim_success', source='test')
+            row.title = 'Changed title'
+            await db.commit()
+        path = '/api/work/analytics/events'
+        first = (await self.client.get(path, params={'limit': 1})).json()
+        self.assertEqual(first['items'][0]['title'], original_title)
+        self.assertEqual(first['items'][0]['source'], 'production')
+        async with self.factory() as db:
+            row = await db.get(WorkVideo, UUID(video['id']))
+            await growth.record_event(db, row, 'video_view')
+            await db.commit()
+        cursor = first['next_cursor']
+        second = (await self.client.get(path, params={'limit': 2, 'end': first['cutoff'],
+            'before_time': cursor['time'], 'before_id': cursor['id']})).json()
+        self.assertEqual(len(second['items']), 2)
+        self.assertNotIn(first['items'][0]['event_id'], {r['event_id'] for r in second['items']})
+        self.assertFalse(second['has_more'])
+        self.assertEqual((await self.client.get('/api/work/analytics')).json()['totals']['claim_success']['count'], 0)
+        self.assertEqual((await self.client.get('/api/work/analytics?source=test')).json()['totals']['claim_success']['count'], 1)
+        event = {'event': 'claim_failed', 'event_id': str(uuid4()), 'visitor_id': str(uuid4()),
+                 'device': 'pc', 'reason': 'requirements_unmet'}
+        response = await self.client.post(f'/api/public/videos/{video["id"]}/events', json=event)
+        self.assertEqual(response.status_code, 200, response.text)
+        failures = (await self.client.get('/api/work/analytics')).json()['failures']
+        self.assertEqual(failures, [{'reason': 'requirements_unmet', 'count': 1}])
+        for invalid in ({'start': '2026-01-01T00:00:00'}, {'before_id': str(uuid4())},
+                        {'start': '2020-01-01T00:00:00+08:00'}):
+            self.assertEqual((await self.client.get(path, params=invalid)).status_code, 422)
+
+    async def test_claim_context_keeps_same_visitor_across_unlock_and_skill(self):
+        from uuid import UUID
+        from app.models import AnalyticsEvent
+        from sqlalchemy import select
+        creator, video = await self.resource()
+        with patch('app.config.settings.skill_signing_secret', 's' * 32), patch('app.config.settings.skill_public_origin', 'http://testserver'):
+            task = (await self.client.post(f'/api/work/videos/{video["id"]}/tasks', json={
+                'kind': 'qwen_office', 'title': 'Context', 'instruction': 'Context instructions'})).json()
+            config = (await self.client.get('/api/work/qwen-config')).json()
+            await self.client.put('/api/work/qwen-config', json={**config, 'enabled': True,
+                'two_step_unlock': True, 'download_url': 'https://example.com/download'})
+            context = {'visitor_id': str(uuid4()), 'event_id': str(uuid4()), 'device': 'mobile', 'channel': 'test-channel'}
+            claim = await self.client.post(f'/api/public/videos/{video["id"]}/claim', json={
+                **context, 'uid': creator['uid'], 'bvid': video['bvid'], 'followed': True,
+                'liked': True, 'coined': True, 'favorited': True})
+            self.assertEqual(claim.status_code, 200, claim.text)
+            unlocked = await self.client.post(f'/api/public/videos/{video["id"]}/tasks/{task["id"]}/download-click',
+                json={'claim_token': claim.json()['claim_token']})
+            self.assertEqual(unlocked.status_code, 200, unlocked.text)
+            response = await self.client.get(unlocked.json()['skill_url'], headers={
+                'traceparent': '00-' + '1' * 32 + '-' + '2' * 16 + '-01',
+                'b3': '1' * 32 + '-' + '2' * 16 + '-1'})
+            self.assertEqual(response.status_code, 200)
+            async with self.factory() as db:
+                events = (await db.scalars(select(AnalyticsEvent).where(
+                    AnalyticsEvent.video_id == UUID(video['id'])))).all()
+                linked = [e for e in events if e.event in ('claim_success', 'prompt_unlock', 'skill_read')]
+                self.assertEqual(len(linked), 3)
+                self.assertEqual(len({e.visitor_hash for e in linked}), 1)
+                self.assertTrue(linked[0].visitor_hash)
+                self.assertEqual({e.claim_id for e in linked}, {UUID(context['event_id'])})
+                self.assertEqual({e.device for e in linked}, {'mobile'})
+            stats = (await self.client.get('/api/work/analytics')).json()
+            self.assertEqual(stats['claim_cohort']['stages']['skill_read'], 1)
+            self.assertEqual(stats['claim_cohort']['stages']['prompt_unlock'], 1)
+            self.assertEqual(stats['repeat_claims'], {'resource_visitors': 1, 'repeat_events': 0, 'unknown_events': 0})
+            self.assertEqual(stats['channels'], [{'channel': 'test-channel', 'views': 0, 'claims': 1}])
+            self.assertEqual(sum(r['count'] for r in stats['hourly'] if r['event'] == 'claim_success'), 1)
+            copied = {'event': 'prompt_copy', 'visitor_id': context['visitor_id'], 'event_id': str(uuid4()),
+                'device': 'mobile', 'claim_id': context['event_id'], 'task_id': task['id']}
+            self.assertEqual((await self.client.post(f'/api/public/videos/{video["id"]}/events', json=copied)).status_code, 200)
+            forged = {**copied, 'event_id': str(uuid4()), 'visitor_id': str(uuid4())}
+            self.assertEqual((await self.client.post(f'/api/public/videos/{video["id"]}/events', json=forged)).status_code, 422)
+
+    async def test_analytics_migration_merges_populated_sources_on_downgrade(self):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+        from uuid import UUID
+        from sqlalchemy import text
+        from app.models import WorkVideo
+        from app.services import growth_service as growth
+        _, video = await self.resource()
+        visitor = uuid4()
+        async with self.factory() as db:
+            row = await db.get(WorkVideo, UUID(video['id']))
+            await growth.record_event(db, row, 'video_view', visitor, source='production')
+            await growth.record_event(db, row, 'video_view', visitor, source='test')
+            await db.commit()
+        await self.engine.dispose()
+        environment = {**os.environ, 'DB_HOST': self.host, 'POSTGRES_DB': self.database}
+        async def migrate(*args):
+            return await asyncio.to_thread(subprocess.run, [sys.executable, '-m', 'alembic', *args],
+                cwd=Path(__file__).parent, env=environment, capture_output=True, text=True)
+        try:
+            down = await migrate('downgrade', '0024_proxy_sub_count')
+            self.assertEqual(down.returncode, 0, down.stdout + down.stderr)
+            async with self.factory() as db:
+                row = (await db.execute(text("SELECT count, visitors FROM analytics_daily WHERE video_id=:video AND event='video_view' AND dimension=''"), {'video': UUID(video['id'])})).one()
+                self.assertEqual(tuple(row), (2, 1))
+        finally:
+            await self.engine.dispose()
+            up = await migrate('upgrade', 'head')
+            self.assertEqual(up.returncode, 0, up.stdout + up.stderr)
+
     def test_public_thumbnails(self):
         from app.services.public_images import thumbnail
 
@@ -283,8 +433,8 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.put('/api/work/qwen-config', json={**config,
                 'enabled': True, 'two_step_unlock': True, 'download_url': 'https://example.com/download'})).status_code, 200)
             for event in ('page_view', 'claim_open', 'download_click', 'prompt_copy'):
-                response = await self.client.post(f'/api/public/videos/{video["id"]}/events', json={
-                    **context, 'event_id': str(uuid4()), 'event': event})
+                response = await self.client.post(f'/api/local-preview/videos/{video["id"]}/events', json={
+                    **context, 'event_id': str(uuid4()), 'event': event}, headers=headers)
                 self.assertEqual(response.status_code, 200, response.text)
             result = await self.client.post(path, json=context, headers=headers)
             self.assertEqual(result.status_code, 200, result.text)
@@ -298,7 +448,7 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get(result.json()['skill_url'], headers={
                 'traceparent': '00-' + '1' * 32 + '-' + '2' * 16 + '-01',
                 'b3': '1' * 32 + '-' + '2' * 16 + '-1'})).status_code, 200)
-            totals = (await self.client.get('/api/work/analytics')).json()
+            totals = (await self.client.get('/api/work/analytics?source=test')).json()
             for event in ('page_view', 'claim_open', 'eligibility_pass', 'claim_success', 'download_click', 'prompt_unlock', 'prompt_copy', 'skill_read'):
                 self.assertEqual(totals['totals'][event]['count'], 1, event)
             self.assertEqual(totals['triple_total'], 0)
@@ -372,7 +522,10 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         async with self.factory() as db:
             await db.execute(delete(AnalyticsEvent).where(AnalyticsEvent.video_id == UUID(video['id'])))
             await db.commit()
-        self.assertEqual((await self.client.get('/api/work/analytics')).json(), stats)
+        after = (await self.client.get('/api/work/analytics')).json()
+        for field in ('totals', 'daily', 'ranking', 'recommendation_effects', 'triple_users', 'triple_total'):
+            self.assertEqual(after[field], stats[field], field)
+        self.assertEqual(after['hourly'], [])
 
     async def test_daily_uv_is_concurrent_and_event_count_idempotent(self):
         _, video = await self.resource()

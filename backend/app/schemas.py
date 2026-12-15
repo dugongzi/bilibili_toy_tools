@@ -308,6 +308,7 @@ class DebugClaim(Input):
 
 
 class PublicClaim(Input):
+    channel: str | None = Field(default=None, max_length=64, pattern=r'^[A-Za-z0-9_.-]{1,64}$')
     recommendation_token: str | None = Field(default=None, max_length=4096)
     scheme_id: UUID | None = None
     placement: Literal['library', 'claim'] | None = None
@@ -330,13 +331,17 @@ class DownloadClick(Input):
 
 
 class PublicEvent(Input):
-    event: Literal['page_view', 'claim_open', 'eligibility_pass', 'download_click', 'prompt_copy', 'recommendation_impression', 'recommendation_click']
+    channel: str | None = Field(default=None, max_length=64, pattern=r'^[A-Za-z0-9_.-]{1,64}$')
+    event: Literal['page_view', 'video_view', 'claim_failed', 'claim_received', 'claim_open', 'eligibility_pass', 'download_click', 'prompt_copy', 'recommendation_impression', 'recommendation_click']
     visitor_id: UUID
     event_id: UUID
     device: Literal['pc', 'mobile']
     scheme_id: UUID | None = None
     placement: Literal['library', 'claim'] | None = None
     recommendation_token: str | None = Field(default=None, max_length=4096)
+    task_id: UUID | None = None
+    claim_id: UUID | None = None
+    reason: Literal['not_logged_in', 'user_denied', 'requirements_unmet', 'sdk_error', 'request_failed'] | None = None
 
 
 class RecommendationItem(Input):

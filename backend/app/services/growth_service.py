@@ -7,15 +7,17 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, update, tuple_
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import aliased
 
 from app.config import settings
 from app.models import (AnalyticsEvent, AnalyticsDaily, AnalyticsDailyVisitor, AnalyticsMaintenance,
                         RecommendationBatch, TripleCredit, WorkCreator, WorkVideo, VideoTask, utcnow)
 
 EVENTS = ('page_view', 'claim_open', 'eligibility_pass', 'claim_success', 'download_click',
-          'prompt_unlock', 'prompt_copy', 'skill_read', 'recommendation_impression', 'recommendation_click')
+          'prompt_unlock', 'prompt_copy', 'skill_read', 'recommendation_impression', 'recommendation_click',
+          'claim_failed', 'video_view', 'claim_received')
 BEIJING = timezone(timedelta(hours=8))
 
 
@@ -35,6 +37,20 @@ def visitor_hash(video, visitor):
     return identity_hash('visitor', f'{video.user_id}\0{visitor}') or ''
 
 
+def claim_context(video, payload, source='production'):
+    return {'visitor_hash': visitor_hash(video, payload.visitor_id) if payload.visitor_id else '',
+            'claim_id': str(payload.event_id) if payload.event_id else None,
+            'device': payload.device, 'source': source, 'channel': getattr(payload, 'channel', None)}
+
+
+def event_context(context):
+    return {'hashed_visitor': context.get('visitor_hash', ''), 'device': context.get('device', 'pc'),
+            'source': context.get('source', 'production'),
+            'channel': context.get('channel'),
+            'claim_id': UUID(context['claim_id']) if context.get('claim_id') else None,
+            'task_id': UUID(context['task_id']) if context.get('task_id') else None}
+
+
 async def maintain_analytics(db):
     now = utcnow()
     await db.execute(insert(AnalyticsMaintenance).values(name='retention', next_run=now).on_conflict_do_nothing())
@@ -46,36 +62,43 @@ async def maintain_analytics(db):
         await db.execute(delete(RecommendationBatch).where(RecommendationBatch.expires_at < now - timedelta(days=1)))
 
 
-async def aggregate_event(db, video_id, event, hashed, created_at, dimension=''):
+async def aggregate_event(db, video_id, event, hashed, created_at, dimension='', source='production'):
     key = dict(video_id=video_id, day=created_at.astimezone(BEIJING).date().isoformat(),
-               event=event, dimension=dimension)
+               event=event, dimension=dimension, source=source)
     unique = None
     if hashed:
         unique = await db.scalar(insert(AnalyticsDailyVisitor).values(**key, visitor_hash=hashed)
             .on_conflict_do_nothing().returning(AnalyticsDailyVisitor.visitor_hash))
     await db.execute(insert(AnalyticsDaily).values(**key, count=1, visitors=int(unique is not None))
-        .on_conflict_do_update(index_elements=['video_id', 'day', 'event', 'dimension'],
+        .on_conflict_do_update(index_elements=['video_id', 'day', 'event', 'dimension', 'source'],
             set_={'count': AnalyticsDaily.count + 1,
                   'visitors': AnalyticsDaily.visitors + int(unique is not None)}))
 
 
-async def record_event(db, video, event, visitor=None, event_id=None, device='pc', **values):
+async def record_event(db, video, event, visitor=None, event_id=None, device='pc', hashed_visitor=None, **values):
     event_id = event_id or uuid4()
-    hashed = visitor_hash(video, visitor) if visitor else ''
+    hashed = hashed_visitor if hashed_visitor is not None else visitor_hash(video, visitor) if visitor else ''
     now = utcnow()
+    values.setdefault('source', 'production')
+    values.setdefault('snapshot', {'title': video.title, 'bvid': video.bvid, 'creator_id': str(video.creator_id)})
+    values['snapshot']['channel'] = values.pop('channel', None)
+    if values.get('task_id'):
+        task = await db.get(VideoTask, values['task_id'])
+        if task:
+            values['snapshot'].update(task_title=task.title, task_kind=task.kind)
     result = await db.execute(insert(AnalyticsEvent).values(
         event_id=event_id, video_id=video.id, event=event, visitor_hash=hashed, device=device,
         created_at=now, **values).on_conflict_do_nothing().returning(AnalyticsEvent.event_id))
     if result.scalar_one_or_none() is not None:
-        await aggregate_event(db, video.id, event, hashed, now)
+        await aggregate_event(db, video.id, event, hashed, now, source=values['source'])
         if values.get('scheme_id') and values.get('rule'):
             dimension = f'{values["scheme_id"]}|{values["rule"]}|{values["placement"]}'
-            await aggregate_event(db, video.id, event, hashed, now, dimension)
+            await aggregate_event(db, video.id, event, hashed, now, dimension, values['source'])
         await maintain_analytics(db)
         return True
     previous = await db.get(AnalyticsEvent, event_id)
     if (previous.video_id != video.id or previous.event != event or previous.visitor_hash != hashed
-            or any(getattr(previous, key) != value for key, value in values.items())):
+            or any(getattr(previous, key) != value for key, value in values.items() if key != 'snapshot')):
         raise HTTPException(409, '事件标识已用于其他请求')
     return False
 
@@ -132,7 +155,8 @@ async def record_claim(db, video, payload):
     if not visitor:
         attribution = {}
     inserted = await record_event(db, video, 'claim_success', payload.visitor_id,
-                                  payload.event_id, payload.device, **attribution)
+                                  payload.event_id, payload.device, claim_id=payload.event_id,
+                                  channel=getattr(payload, 'channel', None), **attribution)
     if not hashed:
         return None, False
     if inserted:
@@ -143,7 +167,7 @@ async def record_claim(db, video, payload):
     return count, True
 
 
-async def analytics(db, user_id, days, creator_id=None, video_id=None):
+async def analytics(db, user_id, days, creator_id=None, video_id=None, source=None):
     filters = [WorkVideo.user_id == user_id]
     if creator_id:
         filters.append(WorkVideo.creator_id == creator_id)
@@ -151,18 +175,23 @@ async def analytics(db, user_id, days, creator_id=None, video_id=None):
         filters.append(WorkVideo.id == video_id)
     first_day = start_date(days).date().isoformat()
     rows = (await db.execute(select(AnalyticsDaily, WorkVideo).join(WorkVideo).where(
-        *filters, AnalyticsDaily.day >= first_day))).all()
-    unique_rows = (await db.execute(select(AnalyticsDailyVisitor).join(WorkVideo).where(
-        *filters, AnalyticsDailyVisitor.day >= first_day, AnalyticsDailyVisitor.dimension == ''))).scalars().all()
+        *filters, AnalyticsDaily.day >= first_day, *([AnalyticsDaily.source == source] if source else [])))).all()
+    visitor_query = select(AnalyticsDailyVisitor).join(WorkVideo).where(
+        *filters, AnalyticsDailyVisitor.day >= first_day, AnalyticsDailyVisitor.dimension == '',
+        AnalyticsDailyVisitor.visitor_hash != '',
+        *([AnalyticsDailyVisitor.source == source] if source else [])).subquery()
     totals = {event: {'count': 0, 'visitors': 0} for event in EVENTS}
-    visitors = defaultdict(set)
-    day_visitors = defaultdict(set)
-    rank_visitors = defaultdict(set)
-    for row in unique_rows:
-        visitors[row.event].add(row.visitor_hash)
-        day_visitors[(row.day, row.event)].add(row.visitor_hash)
-        if row.event == 'claim_success':
-            rank_visitors[row.video_id].add(row.visitor_hash)
+    visitor_counts = (await db.execute(select(visitor_query.c.event,
+        func.count(func.distinct(visitor_query.c.visitor_hash))).group_by(visitor_query.c.event))).all()
+    day_counts = dict(((day, event), count) for day, event, count in (await db.execute(
+        select(visitor_query.c.day, visitor_query.c.event, func.count(func.distinct(visitor_query.c.visitor_hash)))
+        .group_by(visitor_query.c.day, visitor_query.c.event))).all())
+    rank_counts = dict((await db.execute(select(visitor_query.c.video_id,
+        func.count(func.distinct(visitor_query.c.visitor_hash))).where(visitor_query.c.event == 'claim_success')
+        .group_by(visitor_query.c.video_id))).all())
+    for event, count in visitor_counts:
+        if event in totals:
+            totals[event]['visitors'] = count
     daily = defaultdict(int)
     ranks = {}
     effects = {}
@@ -179,18 +208,102 @@ async def analytics(db, user_id, days, creator_id=None, video_id=None):
         daily[(row.day, row.event)] += row.count
         if row.event == 'claim_success':
             ranks[str(video.id)] = {'video_id': str(video.id), 'bvid': video.bvid, 'title': video.title,
-                'creator_id': str(video.creator_id), 'claims': len(rank_visitors[video.id])}
-    for event in totals:
-        totals[event]['visitors'] = len(visitors[event])
-    all_credits = (await db.scalars(select(TripleCredit).join(WorkVideo, WorkVideo.id == TripleCredit.video_id)
-                                    .where(*filters))).all()
-    return {'totals': totals, 'daily': [{'date': day, 'event': event, 'count': count,
-                'visitors': len(day_visitors[(day, event)])} for (day, event), count in sorted(daily.items())],
+                'creator_id': str(video.creator_id), 'claims': rank_counts.get(video.id, 0)}
+    credit_query = select(TripleCredit.creator_id, TripleCredit.identity_hash).join(
+        WorkVideo, WorkVideo.id == TripleCredit.video_id).where(*filters).subquery()
+    triple_total = await db.scalar(select(func.count()).select_from(credit_query))
+    triple_users = await db.scalar(select(func.count()).select_from(
+        select(credit_query.c.creator_id, credit_query.c.identity_hash).distinct().subquery()))
+    claim = aliased(AnalyticsEvent)
+    cohort_filters = [WorkVideo.user_id == user_id, claim.event == 'claim_success',
+                      claim.created_at >= start_date(days)]
+    if creator_id:
+        cohort_filters.append(WorkVideo.creator_id == creator_id)
+    if video_id:
+        cohort_filters.append(WorkVideo.id == video_id)
+    if source:
+        cohort_filters.append(claim.source == source)
+    cohort_count = totals['claim_success']['count']
+    stages = dict((await db.execute(select(AnalyticsEvent.event,
+        func.count(func.distinct(claim.event_id))).select_from(claim)
+        .join(WorkVideo, WorkVideo.id == claim.video_id)
+        .join(AnalyticsEvent, (AnalyticsEvent.claim_id == claim.event_id)
+              & (AnalyticsEvent.video_id == claim.video_id) & (AnalyticsEvent.source == claim.source)
+              & (AnalyticsEvent.created_at >= claim.created_at))
+        .where(*cohort_filters).group_by(AnalyticsEvent.event))).all())
+    failure_rows = (await db.execute(select(AnalyticsEvent.reason, func.count()).join(WorkVideo).where(
+        *filters, AnalyticsEvent.event == 'claim_failed', AnalyticsEvent.created_at >= start_date(days),
+        *([AnalyticsEvent.source == source] if source else []))
+        .group_by(AnalyticsEvent.reason))).all()
+    raw_filters = [*filters, AnalyticsEvent.created_at >= start_date(days),
+                   *([AnalyticsEvent.source == source] if source else [])]
+    hourly_rows = (await db.execute(select(func.date_trunc('hour', AnalyticsEvent.created_at).label('hour'),
+        AnalyticsEvent.event, func.count()).join(WorkVideo).where(*raw_filters,
+        AnalyticsEvent.event.in_(['video_view', 'claim_success']))
+        .group_by('hour', AnalyticsEvent.event).order_by('hour'))).all()
+    channel = AnalyticsEvent.snapshot['channel'].as_string()
+    channel_rows = (await db.execute(select(channel,
+        func.count().filter(AnalyticsEvent.event == 'video_view'),
+        func.count().filter(AnalyticsEvent.event == 'claim_success'))
+        .join(WorkVideo).where(*raw_filters, AnalyticsEvent.event.in_(['video_view', 'claim_success']))
+        .group_by(channel))).all()
+    claim_groups = select(AnalyticsEvent.video_id, AnalyticsEvent.visitor_hash,
+        func.count().label('n')).join(WorkVideo).where(*raw_filters,
+        AnalyticsEvent.event == 'claim_success', AnalyticsEvent.visitor_hash != '')
+    claim_groups = claim_groups.group_by(AnalyticsEvent.video_id, AnalyticsEvent.visitor_hash).subquery()
+    known_claims, resource_visitors = (await db.execute(select(
+        func.coalesce(func.sum(claim_groups.c.n), 0), func.count()).select_from(claim_groups))).one()
+    unknown_claims = await db.scalar(select(func.count()).select_from(AnalyticsEvent).join(WorkVideo).where(
+        *raw_filters, AnalyticsEvent.event == 'claim_success', AnalyticsEvent.visitor_hash == ''))
+    return {'totals': totals, 'claim_cohort': {'claims': cohort_count,
+        'stages': {event: stages.get(event, 0) for event in ('claim_received', 'download_click', 'prompt_unlock', 'prompt_copy', 'skill_read')}},
+        'failures': [{'reason': reason, 'count': count} for reason, count in failure_rows],
+        'hourly': [{'timestamp': hour.isoformat(), 'event': event, 'count': count} for hour, event, count in hourly_rows],
+        'channels': [{'channel': channel or '', 'views': views, 'claims': claims} for channel, views, claims in channel_rows],
+        'repeat_claims': {'resource_visitors': resource_visitors, 'repeat_events': int(known_claims) - resource_visitors,
+                          'unknown_events': unknown_claims},
+        'daily': [{'date': day, 'event': event, 'count': count,
+                'visitors': day_counts.get((day, event), 0)} for (day, event), count in sorted(daily.items())],
         'ranking': sorted(ranks.values(), key=lambda x: (-x['claims'], x['video_id'])),
         'recommendation_effects': [effects[key] for key in sorted(effects)],
-        'triple_users': len({(row.creator_id, row.identity_hash) for row in all_credits}),
-        'triple_total': len(all_credits), 'identity_available': bool(settings.analytics_secret or settings.skill_signing_secret),
+        'triple_users': 0 if source == 'test' else triple_users,
+        'triple_total': 0 if source == 'test' else triple_total, 'identity_available': bool(settings.analytics_secret or settings.skill_signing_secret),
         'identity_note': '互动由客户端 SDK 上报，未经服务端独立验证。UV 仅按工作空间匿名 visitor_id 去重，缺少 visitor_id 时仅计次数、不计 UV；三连按作者与 Toy 范围内身份及视频去重累计，不代表跨 Toy 同一用户。缺少身份或服务端密钥时不累计三连；缺少服务端密钥时不统计 UV 或推荐领取归因。推荐领取优先使用请求携带的明确点击并幂等补录，未携带时使用同一访客、同一视频24小时内最近一次通过令牌验证的点击。仅有曝光不计点击或归因。'}
+
+
+async def analytics_events(db, user_id, days, creator_id=None, video_id=None, event=None, offset=0, limit=50,
+                           source=None, start=None, end=None, before_time=None, before_id=None, task_id=None):
+    cutoff = min(end, utcnow()) if end else utcnow()
+    filters = [WorkVideo.user_id == user_id, AnalyticsEvent.created_at >= (start or start_date(days)),
+               AnalyticsEvent.created_at <= cutoff]
+    if creator_id:
+        filters.append(WorkVideo.creator_id == creator_id)
+    if video_id:
+        filters.append(WorkVideo.id == video_id)
+    if event:
+        filters.append(AnalyticsEvent.event == event)
+    if source:
+        filters.append(AnalyticsEvent.source == source)
+    if task_id:
+        filters.append(AnalyticsEvent.task_id == task_id)
+    if before_time and before_id:
+        filters.append(tuple_(AnalyticsEvent.created_at, AnalyticsEvent.event_id) < tuple_(before_time, before_id))
+    rows = (await db.execute(select(AnalyticsEvent, WorkVideo).join(WorkVideo).where(*filters)
+        .order_by(AnalyticsEvent.created_at.desc(), AnalyticsEvent.event_id.desc())
+        .offset(offset).limit(limit + 1))).all()
+    last = rows[limit - 1][0] if len(rows) > limit else None
+    return {'items': [{'event_id': str(item.event_id),
+        'timestamp': item.created_at.astimezone(timezone.utc).isoformat(),
+        'event': item.event, 'video_id': str(video.id), 'bvid': item.snapshot.get('bvid', video.bvid),
+        'title': item.snapshot.get('title', video.title), 'creator_id': str(video.creator_id),
+        'device': item.device, 'source': item.source, 'reason': item.reason,
+        'channel': item.snapshot.get('channel'), 'task_title': item.snapshot.get('task_title'),
+        'task_kind': item.snapshot.get('task_kind'),
+        'task_id': str(item.task_id) if item.task_id else None,
+        'claim_id': str(item.claim_id) if item.claim_id else None,
+        'placement': item.placement, 'rule': item.rule} for item, video in rows[:limit]],
+        'has_more': len(rows) > limit, 'retention_days': 90, 'cutoff': cutoff.isoformat(),
+        'next_cursor': {'time': last.created_at.isoformat(), 'id': str(last.event_id)} if last else None}
 
 
 async def resource_videos(db, creator):

@@ -1,13 +1,14 @@
 import re
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, Request
 from sqlalchemy import func, select
 
 from app.auth import Actor, DB
-from app.models import AnalyticsEvent, RecommendationScheme, WorkCreator, WorkVideo
+from app.models import AnalyticsEvent, RecommendationScheme, WorkCreator, WorkVideo, VideoTask
 from app.schemas import BatchImport, BatchPreview, PublicEvent, RecommendationInput, RecommendationUpdate, VideoLinkImport
 from app.services.public_images import thumbnail
 from app.services import bili_service, growth_service as growth, resource_entry_service
@@ -32,14 +33,51 @@ async def entry_creator(entry, db):
 
 
 @router.get('/api/work/analytics')
-async def analytics(actor: Actor, db: DB, days: Days = 7, creator_id: UUID | None = None, video_id: UUID | None = None):
-    return await growth.analytics(db, actor.id, days, creator_id, video_id)
+async def analytics(actor: Actor, db: DB, days: Days = 7, creator_id: UUID | None = None, video_id: UUID | None = None,
+                    source: Literal['production', 'test', 'all'] = 'production'):
+    return await growth.analytics(db, actor.id, days, creator_id, video_id, None if source == 'all' else source)
+
+
+@router.get('/api/work/analytics/events')
+async def analytics_events(actor: Actor, db: DB, days: Days = 7, creator_id: UUID | None = None,
+                           video_id: UUID | None = None, event: str | None = None,
+                           offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+                           source: Literal['production', 'test', 'all'] = 'production',
+                           start: datetime | None = None, end: datetime | None = None,
+                           before_time: datetime | None = None, before_id: UUID | None = None,
+                           task_id: UUID | None = None):
+    if event and event not in growth.EVENTS:
+        raise HTTPException(422, '无效的事件类型')
+    for value in (start, end, before_time):
+        if value is not None and value.utcoffset() is None:
+            raise HTTPException(422, '时间必须包含时区')
+    if bool(before_time) != bool(before_id):
+        raise HTTPException(422, '分页游标字段必须同时提供')
+    if start and start < growth.utcnow() - timedelta(days=90):
+        raise HTTPException(422, '明细查询仅支持最近 90 天')
+    if start and end and start > end:
+        raise HTTPException(422, '开始时间不能晚于结束时间')
+    return await growth.analytics_events(db, actor.id, days, creator_id, video_id, event, offset, limit,
+        None if source == 'all' else source, start, end, before_time, before_id, task_id)
 
 
 @router.post('/api/public/videos/{video_id}/events')
 async def event(video_id: UUID, payload: PublicEvent, db: DB):
-    from app.api.routes import public_video, import_lock
+    from app.api.routes import public_video
     video = await public_video(video_id, db)
+    return await record_client_event(video, payload, db)
+
+
+@router.post('/api/local-preview/videos/{video_id}/events')
+async def preview_event(video_id: UUID, payload: PublicEvent, request: Request, actor: Actor, db: DB):
+    from app.api.routes import require_local_preview, lookup
+    require_local_preview(request)
+    video = await lookup(db, WorkVideo, video_id, actor)
+    return await record_client_event(video, payload, db, source='test')
+
+
+async def record_client_event(video, payload, db, source='production'):
+    from app.api.routes import import_lock
     hashed = growth.visitor_hash(video, payload.visitor_id)
     await import_lock(db, f'event-rate:{video.user_id}:{hashed}')
     existing = await db.get(AnalyticsEvent, payload.event_id)
@@ -54,8 +92,20 @@ async def event(video_id: UUID, payload: PublicEvent, db: DB):
         attribution = await growth.validate_recommendation(db, video, payload)
     elif payload.scheme_id or payload.recommendation_token:
         raise HTTPException(422, '普通事件不接受推荐方案关联')
+    if payload.task_id:
+        task = await db.get(VideoTask, payload.task_id)
+        if task is None or task.video_id != video.id:
+            raise HTTPException(422, '任务与视频不匹配')
+    if payload.claim_id:
+        claim = await db.get(AnalyticsEvent, payload.claim_id)
+        if (claim is None or claim.video_id != video.id or claim.event != 'claim_success'
+                or claim.visitor_hash != hashed or claim.source != source):
+            raise HTTPException(422, '领取记录与访客或视频不匹配')
+    if (payload.event == 'claim_failed') != bool(payload.reason):
+        raise HTTPException(422, '失败事件必须提供原因，其他事件不能携带失败原因')
     inserted = await growth.record_event(db, video, payload.event, payload.visitor_id, payload.event_id,
-        payload.device, **attribution)
+        payload.device, source=source, task_id=payload.task_id, claim_id=payload.claim_id,
+        reason=payload.reason, channel=payload.channel, **attribution)
     await db.commit()
     return {'accepted': True, 'duplicate': not inserted,
             'attribution_note': '领取优先归因于请求携带的明确点击，同一访客、同一视频且在24小时内通过推荐令牌验证，支持幂等补录。未携带点击时使用最近一次已验证点击，仅有曝光令牌不算点击。'}

@@ -1470,7 +1470,8 @@ async def read_skill(token: str, request: Request, db: DB):
     link = await db.get(SkillLink, skill_service.token_digest(token))
     if request.method == 'GET' and link.analytics_allowed:
         try:
-            await growth_service.record_event(db, video, 'skill_read', visitor=token_hash(token))
+            await growth_service.record_event(db, video, 'skill_read',
+                **growth_service.event_context(getattr(link, 'analytics_context', None) or {}))
             await db.commit()
         except Exception as exc:
             with suppress(Exception):
@@ -1488,13 +1489,14 @@ async def preview_claim(video_id: UUID, request: Request, actor: Actor, db: DB, 
         await import_lock(db, f'claim-event:{payload.event_id}')
     await growth_service.record_event(db, video, 'eligibility_pass', visitor=payload.visitor_id,
         event_id=uuid5(NAMESPACE_URL, f'debug-eligibility:{payload.event_id}') if payload.event_id else None,
-        device=payload.device)
+        device=payload.device, source='test', claim_id=payload.event_id)
     await growth_service.record_event(db, video, 'claim_success', visitor=payload.visitor_id,
-        event_id=payload.event_id, device=payload.device)
-    return await claim_video_tasks(video, db, local_preview=True, analytics_allowed=True)
+        event_id=payload.event_id, device=payload.device, source='test', claim_id=payload.event_id)
+    return await claim_video_tasks(video, db, local_preview=True, analytics_allowed=True,
+        analytics_context=growth_service.claim_context(video, payload, source='test'))
 
 
-async def claim_video_tasks(video, db, local_preview=False, analytics_allowed=None):
+async def claim_video_tasks(video, db, local_preview=False, analytics_allowed=None, analytics_context=None):
     if analytics_allowed is None:
         analytics_allowed = not local_preview
     config, _ = await read_qwen_config(db, video.user_id)
@@ -1505,7 +1507,7 @@ async def claim_video_tasks(video, db, local_preview=False, analytics_allowed=No
         if row.kind == 'cloud_drive':
             items.append(encode(row))
         elif not two_step_unlock:
-            items.append(skill_service.build_claim(row, db, analytics_allowed=analytics_allowed))
+            items.append(skill_service.build_claim(row, db, analytics_allowed=analytics_allowed, analytics_context=analytics_context))
         else:
             items.append({'id': row.id, 'kind': row.kind, 'title': row.title, 'intro': row.intro})
     try:
@@ -1517,11 +1519,11 @@ async def claim_video_tasks(video, db, local_preview=False, analytics_allowed=No
     except HTTPException:
         download_url_macos = ''
     qwen_tasks = [row for row in rows if row.kind == 'qwen_office']
-    receipt, expires = skill_service.build_receipt(video, qwen_tasks) if two_step_unlock and qwen_tasks and analytics_allowed else ('', None)
+    receipt, expires = skill_service.build_receipt(video, qwen_tasks, analytics_context=analytics_context) if two_step_unlock and qwen_tasks and analytics_allowed else ('', None)
     await db.commit()
     return {'local_preview': local_preview, 'triple_completed': not local_preview, 'triple_count': None, 'identity_available': False, 'tasks': items, 'download_url': download_url,
             'download_url_macos': download_url_macos, 'two_step_unlock': two_step_unlock,
-            'claim_token': receipt, 'claim_expires_at': expires}
+            'claim_token': receipt, 'claim_expires_at': expires, 'claim_id': (analytics_context or {}).get('claim_id')}
 
 
 async def public_video(video_id, db):
@@ -1539,9 +1541,10 @@ async def public_claim(video_id: UUID, payload: PublicClaim, db: DB):
     if creator is None or creator.uid != payload.uid or video.bvid != payload.bvid:
         raise HTTPException(409, '领取的视频与作者不匹配')
     # SDK 检查由客户端上报，服务端没有独立验证 B 站用户互动的凭据。
+    payload.event_id = payload.event_id or uuid4()
     triple_count, identity_available = await growth_service.record_claim(db, video, payload)
-    result = await claim_video_tasks(video, db)
-    return {**result, 'triple_count': triple_count, 'identity_available': identity_available}
+    result = await claim_video_tasks(video, db, analytics_context=growth_service.claim_context(video, payload))
+    return {**result, 'triple_count': triple_count, 'identity_available': identity_available, 'claim_id': str(payload.event_id)}
 
 
 @router.post('/api/public/videos/{video_id}/tasks/{identity}/download-click')
@@ -1551,22 +1554,24 @@ async def public_download_click(video_id: UUID, identity: UUID, payload: Downloa
     row = await db.scalar(select(VideoTask).where(VideoTask.id == identity, VideoTask.video_id == video_id))
     if row is None or row.kind != 'qwen_office':
         raise HTTPException(404, '千问任务不存在')
-    skill_service.validate_receipt(payload.claim_token, video, row)
+    analytics_context = skill_service.validate_receipt(payload.claim_token, video, row)
     config, _ = await read_qwen_config(db, video.user_id)
     if not (config['enabled'] and config['two_step_unlock']):
         raise HTTPException(409, '两步解锁配置已变化，请重新领取')
     preview_download_url(config, os)
-    result = skill_service.build_claim(row, db)
+    result = skill_service.build_claim(row, db, analytics_context=analytics_context)
     from uuid import uuid5, NAMESPACE_URL
     receipt_hash = token_hash(payload.claim_token)
-    await growth_service.record_event(db, video, 'prompt_unlock', visitor=receipt_hash,
-        event_id=uuid5(NAMESPACE_URL, f'prompt-unlock:{video.id}:{identity}:{receipt_hash}'))
+    await growth_service.record_event(db, video, 'prompt_unlock',
+        event_id=uuid5(NAMESPACE_URL, f'prompt-unlock:{video.id}:{identity}:{receipt_hash}'),
+        **growth_service.event_context({**analytics_context, 'task_id': str(identity)}))
     await db.commit()
     return result
 
 
 @router.post('/api/local-preview/tasks/{identity}/download-click')
-async def preview_download_click(identity: UUID, request: Request, actor: Actor, db: DB, os: Literal['windows', 'macos'] = 'windows'):
+async def preview_download_click(identity: UUID, request: Request, actor: Actor, db: DB, os: Literal['windows', 'macos'] = 'windows',
+                                 payload: DownloadClick | None = None):
     require_local_preview(request)
     row = await owned_task(db, identity, actor)
     if row.kind != 'qwen_office':
@@ -1576,8 +1581,10 @@ async def preview_download_click(identity: UUID, request: Request, actor: Actor,
     if not (config['enabled'] and config['two_step_unlock']):
         raise HTTPException(409, '两步解锁未启用，请重新领取以直接获取提示词')
     preview_download_url(config, os)
-    result = skill_service.build_claim(row, db)
-    await growth_service.record_event(db, video, 'prompt_unlock')
+    context = skill_service.validate_receipt(payload.claim_token, video, row) if payload else {}
+    context = {**context, 'source': 'test', 'task_id': str(row.id)}
+    result = skill_service.build_claim(row, db, analytics_context=context)
+    await growth_service.record_event(db, video, 'prompt_unlock', **growth_service.event_context(context))
     await db.commit()
     return result
 

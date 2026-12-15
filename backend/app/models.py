@@ -247,6 +247,7 @@ class SkillLink(Base):
     task_digest: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
     analytics_allowed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    analytics_context: Mapped[dict] = mapped_column(JSON, default=dict, server_default='{}', nullable=False)
 
 
 class ResourceEntry(Base):
@@ -369,6 +370,12 @@ class AnalyticsEvent(Base):
     placement: Mapped[str | None] = mapped_column(String(10), nullable=True)
     recommendation_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     rule: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    source: Mapped[str] = mapped_column(String(16), default='production', server_default='production')
+    claim_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    snapshot: Mapped[dict] = mapped_column(JSON, default=dict, server_default='{}', nullable=False)
+    __table_args__ = (Index('ix_analytics_events_video_time_id', 'video_id', 'created_at', 'event_id'),)
 
 
 class RecommendationBatch(Base):
@@ -387,6 +394,7 @@ class AnalyticsDaily(Base):
     day: Mapped[str] = mapped_column(String(10), primary_key=True)
     event: Mapped[str] = mapped_column(String(40), primary_key=True)
     dimension: Mapped[str] = mapped_column(String(100), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True, default='production', server_default='production')
     count: Mapped[int] = mapped_column(Integer, default=0)
     visitors: Mapped[int] = mapped_column(Integer, default=0)
 
@@ -398,6 +406,7 @@ class AnalyticsDailyVisitor(Base):
     event: Mapped[str] = mapped_column(String(40), primary_key=True)
     dimension: Mapped[str] = mapped_column(String(100), primary_key=True)
     visitor_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True, default='production', server_default='production')
 
 
 class AnalyticsMaintenance(Base):

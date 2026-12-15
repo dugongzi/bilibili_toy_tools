@@ -43,11 +43,12 @@ def token_digest(token):
     return hmac.new(settings.skill_signing_secret.encode(), b'skill-link-v2:' + token.encode(), hashlib.sha256).hexdigest()
 
 
-def build_receipt(video, tasks):
+def build_receipt(video, tasks, analytics_context=None):
     require_configuration()
     expires = int(time.time()) + 900
     payload = {'video': str(video.id), 'version': video.version, 'expires': expires,
-               'tasks': {str(task.id): task_digest(task) for task in tasks}}
+               'tasks': {str(task.id): task_digest(task) for task in tasks},
+               'analytics': analytics_context or {}}
     body = base64.urlsafe_b64encode(json.dumps(payload, separators=(',', ':')).encode()).decode().rstrip('=')
     signature = hmac.new(settings.skill_signing_secret.encode(), ('claim-v1:' + body).encode(), hashlib.sha256).hexdigest()
     return body + '.' + signature, expires
@@ -64,11 +65,12 @@ def validate_receipt(token, video, task):
                 or payload['version'] != video.version
                 or payload['tasks'].get(str(task.id)) != task_digest(task)):
             raise ValueError
+        return payload.get('analytics', {})
     except (ValueError, KeyError, TypeError, AttributeError):
         raise HTTPException(403, '领取凭据无效、已到期或任务已更新，请重新领取')
 
 
-def build_claim(task, db, analytics_allowed=True):
+def build_claim(task, db, analytics_allowed=True, analytics_context=None):
     require_configuration()
     if not task.instruction.strip():
         raise HTTPException(409, '任务提示词尚未配置，暂不能生成 Skill 引导')
@@ -77,6 +79,7 @@ def build_claim(task, db, analytics_allowed=True):
     db.add(SkillLink(
         token_hash=token_digest(token), video_id=task.video_id, position=task.position,
         task_digest=task_digest(task), expires_at=expires, analytics_allowed=analytics_allowed,
+        analytics_context={**(analytics_context or {}), 'task_id': str(task.id)},
     ))
     url = f'{settings.skill_public_origin}/s/{token}'
     return {
