@@ -1,6 +1,6 @@
 export function eventPayload(event, visitor, eventId, device, recommendation = {}) {
   const payload = {event, visitor_id: visitor, event_id: eventId, device}
-  for (const key of ['scheme_id', 'placement', 'recommendation_token']) {
+  for (const key of ['scheme_id', 'placement', 'recommendation_token', 'task_id', 'claim_id', 'reason', 'channel']) {
     if (recommendation[key] != null) payload[key] = recommendation[key]
   }
   return payload

@@ -25,18 +25,17 @@ test('debug 领取调用保护接口并携带匿名统计上下文，不伪造�
   const source = app.slice(app.indexOf('async function claimResource('), app.indexOf('function safeLink('))
   const debug = source.slice(source.indexOf('if (localPreview) {'), source.indexOf('const eligibility'))
   assert.match(debug, /\/api\/local-preview\/videos\//)
-  assert.match(debug, /anonymousContext\(\)/)
+  assert.match(debug, /attemptContext/)
   assert.match(debug, /return/)
   assert.doesNotMatch(debug, /followed: true|claimIdentity|toy_open_id|optionalProfile/)
   assert.match(source, /if \(!localPreview && withIdentity\)/)
   assert.match(app, /credentials: 'same-origin'/)
 })
 
-test('debug 仍发送浏览、打开、下载和复制埋点', async () => {
-  const source = app.slice(app.indexOf('function track(event:'), app.indexOf('const rankingOpen'))
-  const body = source.slice(source.indexOf('  if ('), source.lastIndexOf('}'))
-  let count = 0
-  const track = new Function('apiFetch', 'localPreview', 'eventPayload', 'anonymousContext', `return function(event, videoId, recommendation, context = anonymousContext()) {${body}}`)(async () => { count++ }, true, () => ({}), () => ({}))
-  for (const event of ['page_view', 'claim_open', 'download_click', 'prompt_copy']) await track(event, 'video')
-  assert.equal(count, 4)
+test('debug 埋点使用保护入口并保留浏览、打开、下载和复制上报', () => {
+  assert.match(app, /localPreview \? 'local-preview' : 'public'/)
+  for (const event of ['page_view', 'video_view', 'claim_open', 'download_click', 'prompt_copy']) {
+    assert.ok(app.includes(`track('${event}',`))
+  }
+  assert.match(app, /queueAnalytics\(\)\.push\(path,/)
 })

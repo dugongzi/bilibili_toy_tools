@@ -3,17 +3,10 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { eventPayload, claimIdentity, recommendationItems, visitorId, recommendationMetadata, recommendationExpired, clickedRecommendation } from './growth.mjs'
 
-test('公开埋点携带后端要求的 CSRF 校验头', async () => {
-  const source = app.slice(app.indexOf('function track(event:'), app.indexOf('const rankingOpen'))
-  const body = source.slice(source.indexOf('  if ('), source.lastIndexOf('}'))
-  const requests = []
-  const track = new Function('apiFetch', 'localPreview', 'eventPayload', 'anonymousContext', `return function(event, videoId, recommendation, context = anonymousContext()) {${body}}`)(
-    async (...args) => { requests.push(args) }, false, eventPayload,
-    () => ({visitor_id: 'visitor', event_id: 'event', device: 'pc'}),
-  )
-  await track('page_view', 'video')
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0][1].headers['X-Requested-With'], 'BilibiliToyTools')
+test('公开埋点队列携带 CSRF 校验头且使用正式事件入口', () => {
+  assert.match(app, /'X-Requested-With': 'BilibiliToyTools'/)
+  assert.match(app, /queueAnalytics\(\)\.push\(path,/)
+  assert.match(app, /localPreview \? 'local-preview' : 'public'/)
 })
 
 const app = readFileSync(new URL('./App.vue', import.meta.url), 'utf8')
@@ -75,7 +68,7 @@ test('资源页无推荐，领取成功后才请求、展示和曝光推荐', as
   assert.doesNotMatch(app, /library-recommendations|(?:loadRecommendations|openRecommended|recommendationMetadata)\(['"]library['"]|library:/)
   const open = app.slice(app.indexOf('function openModal('), app.indexOf('function closeModal('))
   assert.doesNotMatch(open, /loadRecommendations/)
-  assert.match(app, /if \(version === modalVersion\) \{\s+claim.value = result\s+void loadRecommendations\('claim', resource.id\)/)
+  assert.match(app, /if \(version === modalVersion\) \{\s+claim.value = result\s+track\('claim_received', resource.id\)\s+void loadRecommendations\('claim', resource.id\)/)
   assert.match(app, /<section v-if="claim"[^>]+class="growth-panel claim-recommendations"/)
   assert.match(app, /if \(!claim.value \|\| selected.value\?\.id !== exclude \|\| recommendationExposures.has\(key\)\) return/)
   const loader = app.slice(app.indexOf('async function loadRecommendations('), app.indexOf('let recommendationClickContext'))

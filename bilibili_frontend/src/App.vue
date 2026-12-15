@@ -12,6 +12,7 @@ import {
 } from './growth.mjs'
 import qwenworkLogo from './assets/qwenwork-logo.png'
 import {apiFetch} from './api'
+import {createAnalyticsQueue} from './analytics-queue.mjs'
 import {formatDateTime} from './date-time.mjs'
 import ToastNotice from './components/ToastNotice.vue'
 
@@ -73,6 +74,7 @@ type Task = {
 type Claim = {
   local_preview: boolean;
   claim_token: string;
+  claim_id?: string;
   claim_expires_at?: number;
   triple_completed: boolean;
   triple_count: number | null;
@@ -109,6 +111,8 @@ type RecommendationClick = {
 }
 type RankingItem = { video_id: string; title: string; claims: number }
 const entryId = new URLSearchParams(window.location.search).get('entry') || ''
+const channelValue = new URLSearchParams(window.location.search).get('utm_source') || ''
+const analyticsChannel = /^[A-Za-z0-9_.-]{1,64}$/.test(channelValue) ? channelValue : undefined
 let anonymousVisitor = ''
 
 function anonymousContext() {
@@ -137,20 +141,28 @@ function trackDownload() {
   if (resource) track('download_click', resource.id)
 }
 
+let analyticsQueue: ReturnType<typeof createAnalyticsQueue> | undefined
+function queueAnalytics() {
+  if (!analyticsQueue) {
+    let storage: Storage | undefined
+    try { storage = window.localStorage } catch { /* Keep an in-memory queue. */ }
+    analyticsQueue = createAnalyticsQueue((path: string, payload: unknown) => apiFetch(path, {
+      method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'BilibiliToyTools'},
+      keepalive: true, signal: AbortSignal.timeout(15000), body: JSON.stringify(payload),
+    }), storage)
+    window.addEventListener('online', () => { void analyticsQueue?.flush() })
+  }
+  return analyticsQueue
+}
 function track(event: string, videoId: string, recommendation?: {
-  scheme_id: string;
-  placement: Placement;
-  recommendation_token?: string
+  scheme_id?: string; placement?: Placement; recommendation_token?: string;
+  task_id?: string; claim_id?: string; reason?: string
 }, context = anonymousContext()) {
   if (!videoId) return
-  return apiFetch(`/api/public/videos/${encodeURIComponent(videoId)}/events`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', 'X-Requested-With': 'BilibiliToyTools'},
-    keepalive: true,
-    signal: AbortSignal.timeout(15000),
-    body: JSON.stringify(eventPayload(event, context.visitor_id, context.event_id, context.device, recommendation)),
-  }).catch(() => {
-  })
+  const metadata = {channel: analyticsChannel, ...recommendation}
+  if (selected.value?.id === videoId && claim.value?.claim_id) metadata.claim_id = claim.value.claim_id
+  const path = `/api/${localPreview ? 'local-preview' : 'public'}/videos/${encodeURIComponent(videoId)}/events`
+  return queueAnalytics().push(path, eventPayload(event, context.visitor_id, context.event_id, context.device, metadata))
 }
 
 const rankingOpen = ref(false)
@@ -670,6 +682,7 @@ function optionalProfile() {
 }
 
 let claimProfile: ReturnType<typeof optionalProfile> | null = null
+let claimAttemptContext: ReturnType<typeof anonymousContext> | null = null
 
 async function claimResource(withIdentity = false) {
   if (!selected.value || claiming.value) return
@@ -679,13 +692,16 @@ async function claimResource(withIdentity = false) {
   claiming.value = true
   claimStatus.value = ''
   const resource = selected.value
+  claimAttemptContext ||= anonymousContext()
+  const attemptContext = claimAttemptContext
   const uid = String(creator.value?.uid || '')
   checks.value = null
   try {
     if (localPreview) {
-      const result = await previewRequest<Claim>(`/api/local-preview/videos/${encodeURIComponent(resource.id)}/claim`, anonymousContext())
+      const result = await previewRequest<Claim>(`/api/local-preview/videos/${encodeURIComponent(resource.id)}/claim`, attemptContext)
       if (version === modalVersion) {
         claim.value = result
+        track('claim_received', resource.id)
         void loadRecommendations('claim', resource.id)
       }
       return
@@ -695,6 +711,7 @@ async function claimResource(withIdentity = false) {
     const {is_author, ...interactions} = eligibility
     checks.value = interactions
     if (!Object.values(interactions).every(value => value === true)) {
+      track('claim_failed', resource.id, {reason: 'requirements_unmet'})
       claimStatus.value = '请完成下方缺项，返回页面后重新检测。状态同步可能需要几秒。'
       return
     }
@@ -704,15 +721,17 @@ async function claimResource(withIdentity = false) {
     if (version !== modalVersion) return
     const result = await previewRequest<Claim>(`/api/public/videos/${encodeURIComponent(resource.id)}/claim`, {
       uid,
-      bvid: resource.bvid, ...interactions, ...anonymousContext(), ...identity, ...recommendation
+      bvid: resource.bvid, channel: analyticsChannel, ...interactions, ...attemptContext, ...identity, ...recommendation
     })
     if (version === modalVersion) {
       claim.value = result
+      track('claim_received', resource.id)
       void loadRecommendations('claim', resource.id)
     }
   } catch (error) {
     if (version === modalVersion) {
       const kind = error && typeof error === 'object' ? (error as { type?: string }).type : ''
+      track('claim_failed', resource.id, {reason: kind === 'not_logged_in' ? 'not_logged_in' : kind === 'user_denied' ? 'user_denied' : checks.value ? 'request_failed' : 'sdk_error'})
       claimStatus.value = kind === 'not_logged_in' ? '请先登录 B 站账号，返回后重新检测。'
           : kind === 'user_denied' ? '未获准读取互动状态，请允许后重新检测。'
               : error instanceof Error ? error.message : '领取失败，请稍后重试。'
@@ -770,7 +789,7 @@ async function copyTaskGuide(task: Task, automatic = false) {
       focused?.focus()
     }
   }
-  if (copied && version === modalVersion && selected.value) track('prompt_copy', selected.value.id)
+  if (copied && version === modalVersion && selected.value) track('prompt_copy', selected.value.id, {task_id: task.id})
   if (version === modalVersion) {
     claimStatus.value = ''
     showToast(copied
@@ -792,13 +811,13 @@ async function downloadAndUnlock(task: Task) {
     return
   }
   window.open(url, '_blank', 'noopener,noreferrer')
-  track('download_click', selected.value.id)
+  track('download_click', selected.value.id, {task_id: task.id})
   const version = modalVersion
   downloading.value = task.id
   claimStatus.value = ''
   try {
     const result = localPreview
-        ? await previewRequest<Task>(`/api/local-preview/tasks/${encodeURIComponent(task.id)}/download-click?os=${os}`)
+        ? await previewRequest<Task>(`/api/local-preview/tasks/${encodeURIComponent(task.id)}/download-click?os=${os}`, {claim_token: claim.value.claim_token})
         : await previewRequest<Task>(`/api/public/videos/${encodeURIComponent(selected.value!.id)}/tasks/${encodeURIComponent(task.id)}/download-click?os=${os}`, {claim_token: claim.value.claim_token})
     if (version === modalVersion) {
       unlocked.value = {...unlocked.value, [task.id]: result}
@@ -815,6 +834,7 @@ let previousFocus: HTMLElement | null = null
 
 function openModal(resource: Resource) {
   claimProfile = null
+  claimAttemptContext = null
   recommendationClickContext = undefined
   modalVersion += 1
   claim.value = null
@@ -826,12 +846,14 @@ function openModal(resource: Resource) {
   downloadOS.value = detectedDownloadOS()
   if (!selected.value) previousFocus = document.activeElement as HTMLElement | null
   selected.value = resource
+  track('video_view', resource.id)
   track('claim_open', resource.id)
   void nextTick(() => dialog.value?.focus())
 }
 
 function closeModal() {
   claimProfile = null
+  claimAttemptContext = null
   recommendationClickContext = undefined
   modalVersion += 1;
   selected.value = null;
@@ -1222,7 +1244,7 @@ onBeforeUnmount(() => {
               v-if="claim.triple_count !== null"> 次</span> ·
             {{ claim.identity_available ? '身份可用，可累计去重三连' : '身份不可用，本次不关联累计身份' }}</p>
           <button class="button" :disabled="claiming || downloading !== null"
-                  @click="claim = null; unlocked = {}; claimResource(true)">重新检测并领取
+                  @click="claim = null; unlocked = {}; claimAttemptContext = null; claimResource(true)">重新检测并领取
           </button>
           <div class="task-list">
             <article v-for="task in claim.tasks" :key="task.id" class="task-block">
@@ -1236,7 +1258,7 @@ onBeforeUnmount(() => {
                                                                      class="button primary download-address-button"
                                                                      :href="safeLink(link.url)" target="_blank"
                                                                      rel="noopener noreferrer"
-                                                                     @click="track('download_click', selected.id)">打开下载地址</a><span
+                                                                     @click="track('download_click', selected.id, {task_id: task.id})">打开下载地址</a><span
                         v-else>链接无效</span>
                       <div v-if="link.code" class="extraction-code"><span
                           class="extraction-code-label">提取码</span><strong class="extraction-code-value">{{
