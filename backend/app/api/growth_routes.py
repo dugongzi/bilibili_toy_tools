@@ -103,9 +103,16 @@ async def record_client_event(video, payload, db, source='production'):
             raise HTTPException(422, '领取记录与访客或视频不匹配')
     if (payload.event == 'claim_failed') != bool(payload.reason):
         raise HTTPException(422, '失败事件必须提供原因，其他事件不能携带失败原因')
+    # Retries retain their original linkage, including older unlinked events.
+    if existing is not None and not payload.claim_id:
+        claim_id, task_id, evidence = existing.claim_id, payload.task_id or existing.task_id, {}
+    else:
+        claim_id, task_id, evidence = await growth.resolve_client_claim(db, video, payload.event,
+            hashed, source, growth.utcnow(), payload.claim_id, payload.task_id)
+    snapshot = {'title': video.title, 'bvid': video.bvid, 'creator_id': str(video.creator_id), **evidence}
     inserted = await growth.record_event(db, video, payload.event, payload.visitor_id, payload.event_id,
-        payload.device, source=source, task_id=payload.task_id, claim_id=payload.claim_id,
-        reason=payload.reason, channel=payload.channel, **attribution)
+        payload.device, source=source, task_id=task_id, claim_id=claim_id,
+        reason=payload.reason, channel=payload.channel, snapshot=snapshot, **attribution)
     await db.commit()
     return {'accepted': True, 'duplicate': not inserted,
             'attribution_note': '领取优先归因于请求携带的明确点击，同一访客、同一视频且在24小时内通过推荐令牌验证，支持幂等补录。未携带点击时使用最近一次已验证点击，仅有曝光令牌不算点击。'}

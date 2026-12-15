@@ -29,6 +29,38 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return creator, video
 
+    async def test_legacy_download_and_copy_link_to_unique_claim_and_retry_once(self):
+        creator, video = await self.resource()
+        visitor = str(uuid4())
+        claim_payload = {'uid': creator['uid'], 'bvid': video['bvid'], 'visitor_id': visitor,
+            'event_id': str(uuid4()), 'followed': True, 'liked': True, 'coined': True, 'favorited': True}
+        path = f'/api/public/videos/{video["id"]}'
+        claim = await self.client.post(path + '/claim', json=claim_payload)
+        self.assertEqual(claim.status_code, 200, claim.text)
+        for event in ('download_click', 'prompt_copy'):
+            payload = {'event': event, 'visitor_id': visitor, 'event_id': str(uuid4()), 'device': 'pc'}
+            first = await self.client.post(path + '/events', json=payload)
+            self.assertEqual(first.status_code, 200, first.text)
+            retry = await self.client.post(path + '/events', json=payload)
+            self.assertEqual(retry.status_code, 200, retry.text)
+            self.assertTrue(retry.json()['duplicate'])
+            details = (await self.client.get('/api/work/analytics/events', params={'video_id': video['id'], 'event': event})).json()['items']
+            self.assertEqual(details[0]['claim_id'], claim_payload['event_id'])
+        stats = (await self.client.get('/api/work/analytics', params={'video_id': video['id']})).json()
+        for event in ('download_click', 'prompt_copy'):
+            self.assertEqual(stats['totals'][event]['count'], 1)
+            self.assertEqual(stats['claim_cohort']['stages'][event], 1)
+        second_claim = {**claim_payload, 'event_id': str(uuid4())}
+        self.assertEqual((await self.client.post(path + '/claim', json=second_claim)).status_code, 200)
+        payload = {'event': 'download_click', 'visitor_id': visitor, 'event_id': str(uuid4()), 'device': 'pc'}
+        self.assertEqual((await self.client.post(path + '/events', json=payload)).status_code, 200)
+        details = (await self.client.get('/api/work/analytics/events', params={'video_id': video['id'], 'event': 'download_click'})).json()['items']
+        self.assertIsNone(details[0]['claim_id'])
+        unrelated = {**payload, 'visitor_id': str(uuid4()), 'event_id': str(uuid4())}
+        self.assertEqual((await self.client.post(path + '/events', json=unrelated)).status_code, 200)
+        details = (await self.client.get('/api/work/analytics/events', params={'video_id': video['id'], 'event': 'download_click'})).json()['items']
+        self.assertIsNone(details[0]['claim_id'])
+
     async def test_timestamp_event_details_filters_pagination_and_isolation(self):
         from datetime import datetime, timezone, timedelta
         from app.models import WorkVideo

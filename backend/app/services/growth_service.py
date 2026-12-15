@@ -51,6 +51,33 @@ def event_context(context):
             'task_id': UUID(context['task_id']) if context.get('task_id') else None}
 
 
+async def resolve_client_claim(db, video, event, hashed, source, when, claim_id=None, task_id=None):
+    """Support older clients only when the matching claim is unambiguous."""
+    if event not in ('download_click', 'prompt_copy', 'claim_received') or not hashed:
+        return claim_id, task_id, {}
+    evidence = {}
+    if claim_id is None:
+        matches = (await db.scalars(select(AnalyticsEvent).where(
+            AnalyticsEvent.video_id == video.id, AnalyticsEvent.event == 'claim_success',
+            AnalyticsEvent.visitor_hash == hashed, AnalyticsEvent.source == source,
+            AnalyticsEvent.created_at <= when,
+            AnalyticsEvent.created_at >= when - timedelta(minutes=15))
+            .order_by(AnalyticsEvent.created_at.desc()).limit(2))).all()
+        if len(matches) != 1:
+            return None, task_id, {}
+        claim_id = matches[0].event_id
+        evidence['claim_link_method'] = 'unique_visitor_video_claim_15m'
+    if task_id is None and event != 'claim_received':
+        query = select(VideoTask).where(VideoTask.video_id == video.id)
+        if event == 'prompt_copy':
+            query = query.where(VideoTask.kind == 'qwen_office')
+        tasks = (await db.scalars(query.limit(2))).all()
+        if len(tasks) == 1:
+            task_id = tasks[0].id
+            evidence['task_link_method'] = 'unique_compatible_task'
+    return claim_id, task_id, evidence
+
+
 async def maintain_analytics(db):
     now = utcnow()
     await db.execute(insert(AnalyticsMaintenance).values(name='retention', next_run=now).on_conflict_do_nothing())
