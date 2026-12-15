@@ -1,23 +1,39 @@
 export const eventLabels = {
-  page_view: '页面访问', claim_open: '打开领取', eligibility_pass: '资格通过', claim_success: '领取成功',
+  page_view: '入口访问', video_view: '视频详情打开', claim_failed: '领取失败', claim_received: '客户端收到领取结果', claim_open: '打开领取', eligibility_pass: '资格通过', claim_success: '领取发放成功',
   download_click: '下载点击', prompt_unlock: '提示词解锁', prompt_copy: '提示词复制', skill_read: 'Skill 阅读',
   recommendation_impression: '推荐曝光', recommendation_click: '推荐点击',
 } as const
 export type EventName = keyof typeof eventLabels
 export const analyticsTabs = [
-  { id: 'traffic', label: '流量与领取' },
-  { id: 'recommendations', label: '推荐效果' },
-  { id: 'details', label: '数据明细' },
+  {id: 'traffic', label: '领取概况'},
+  {id: 'records', label: '领取记录'},
+  {id: 'details', label: '深入分析'},
+  {id: 'recommendations', label: '推荐效果'},
 ] as const
 export function filterAnalyticsDaily(rows: Analytics['daily'], event: EventName | '') {
   return rows.filter(row => !event || row.event === event).sort((a, b) => b.date.localeCompare(a.date) || a.event.localeCompare(b.event))
 }
 export interface Analytics {
+  hourly: { timestamp: string; event: EventName; count: number }[]
+  channels: { channel: string; views: number; claims: number }[]
+  repeat_claims: { resource_visitors: number; repeat_events: number; unknown_events: number }
+  claim_cohort: { claims: number; stages: Record<string, number> }
+  failures: { reason: string; count: number }[]
   totals: Record<EventName, { count: number; visitors: number }>
   daily: { date: string; event: EventName; count: number; visitors: number }[]
   ranking: { video_id: string; bvid: string; title: string; creator_id: string; claims: number }[]
   recommendation_effects: { scheme_id: string; rule: string; placement: string; impressions: number; clicks: number; claims: number }[]
   triple_users: number; triple_total: number; identity_note: string; identity_available: boolean
+}
+export interface AnalyticsEventPage {
+  items: { event_id: string; timestamp: string; event: EventName; video_id: string; bvid: string; title: string; creator_id: string; device: string; placement: string | null; rule: string | null; source: string; reason: string | null; task_id: string | null; claim_id: string | null; task_title: string | null; task_kind: string | null; channel: string | null }[]
+  has_more: boolean
+  retention_days: number
+  cutoff: string
+  next_cursor: { time: string; id: string } | null
+}
+export function eventTimestamp(value: string) {
+  return new Date(new Date(value).getTime() + 8 * 3600000).toISOString().replace('T', ' ').replace('Z', ' +08:00')
 }
 export interface RecommendationRule {
   quota?: number
@@ -43,12 +59,12 @@ export function batchImportIds(rows: Pick<BatchItem, 'bvid' | 'status'>[], selec
 export function conversionRate(numerator: number, denominator: number) {
   return denominator ? `${(numerator / denominator * 100).toFixed(2)}%` : '—'
 }
-export function analyticsTrend(analytics: Pick<Analytics, 'daily'>, days: number, now = new Date(), metric: 'count' | 'visitors' = 'count') {
+export function analyticsTrend(analytics: Pick<Analytics, 'daily'>, days: number, now = new Date(), metric: 'count' | 'visitors' = 'count', viewEvent: EventName = 'page_view') {
   const counts = new Map<string, { views: number; claims: number }>()
   for (const row of analytics.daily) {
-    if (row.event !== 'page_view' && row.event !== 'claim_success') continue
+    if (row.event !== viewEvent && row.event !== 'claim_success') continue
     const value = counts.get(row.date) ?? { views: 0, claims: 0 }
-    if (row.event === 'page_view') value.views += row[metric]
+    if (row.event === viewEvent) value.views += row[metric]
     else value.claims += row[metric]
     counts.set(row.date, value)
   }

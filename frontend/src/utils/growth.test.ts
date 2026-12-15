@@ -1,19 +1,104 @@
 /// <reference types="node" />
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { batchImportIds, conversionRate, entryFromLink, analyticsQuery, validateRecommendation, recommendationConflicts, mergeBatchResults, analyticsTrend, topAnalyticsRanking, analyticsTabs, filterAnalyticsDaily, type Analytics, type RecommendationInput } from './growth.ts'
+import { batchImportIds, conversionRate, entryFromLink, analyticsQuery, validateRecommendation, recommendationConflicts, mergeBatchResults, analyticsTrend, topAnalyticsRanking, filterAnalyticsDaily, type Analytics, type RecommendationInput } from './growth.ts'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { eventTimestamp } from './growth.ts'
+import { analyticsCsv } from './analytics-export.ts'
+import {distributionChart, horizontalChart, timeChart} from './analytics-charts.ts'
 
-test('analytics exposes accessible analysis tabs and retains full reporting capabilities', () => {
-  const analytics = readFileSync(fileURLToPath(new URL('../views/AnalyticsView.vue', import.meta.url)), 'utf8')
-  assert.deepEqual(analyticsTabs.map(tab => tab.label), ['流量与领取', '推荐效果', '数据明细'])
-  assert.equal(new Set(analyticsTabs.map(tab => tab.id)).size, 3)
-  for (const tab of analyticsTabs) assert.ok(analytics.includes(`id="panel-${tab.id}"`))
-  for (const role of ['tablist', 'tab', 'tabpanel']) assert.ok(analytics.includes(`role="${role}"`))
-  for (const text of ['事件汇总', '逐日事件', '资源统计', '环节转化', '三连累计', '24 小时', 'aria-selected', 'moveTab($event, index)']) assert.ok(analytics.includes(text))
-  assert.ok(analytics.includes('@click="selectResource(row)"'))
-  assert.ok(analytics.includes('watch([days, creatorId, videoId]'))
+test('distribution charts exclude zero slices while comparison charts retain zero values and record IDs', () => {
+  const values = [{name: 'A', value: 3, id: 'video-a'}, {name: 'B', value: 0, id: 'video-b'}]
+  const pie = distributionChart(values) as any
+  assert.equal(pie.series[0].type, 'pie')
+  assert.deepEqual(pie.series[0].data, [{name: 'A', value: 3}])
+  assert.equal(pie.series[0].stillShowZeroSum, false)
+  assert.deepEqual((distributionChart([]) as any).series[0].data, [])
+  const bars = horizontalChart(values, '领取人数') as any
+  assert.equal(bars.series[0].type, 'bar')
+  assert.deepEqual(bars.series[0].data.map((row: any) => row.value), [3, 0])
+  assert.equal(bars.series[0].data[0].id, 'video-a')
+  assert.equal(bars.yAxis.inverse, true)
+})
+
+test('time charts preserve chronological input and use safe rich text tooltips', () => {
+  const option = timeChart(['12-14', '12-15'], [{name: '领取', values: [0, 4]}]) as any
+  assert.deepEqual(option.xAxis.data, ['12-14', '12-15'])
+  assert.deepEqual(option.series[0].data, [0, 4])
+  assert.equal(option.tooltip.renderMode, 'richText')
+})
+
+test('CSV exports exact video and claim context with escaping and formula protection', () => {
+  const rows: Parameters<typeof analyticsCsv>[0] = [{event_id: 'event', timestamp: '2026-12-14T16:00:00.123+00:00',
+    event: 'claim_received', video_id: 'video', bvid: 'BV1234567890', title: '=SUM(1,2)"\n中文',
+    creator_id: 'creator', device: 'mobile', placement: null, rule: null, source: 'production', reason: null,
+    task_id: 'task', claim_id: 'claim', task_title: 'Task', task_kind: 'cloud_drive', channel: 'bilibili'}]
+  const csv = analyticsCsv(rows)
+  assert.ok(csv.startsWith('\ufeff'))
+  assert.ok(csv.includes('2026-12-15 00:00:00.123 +08:00'))
+  assert.ok(csv.includes('"\'=SUM(1,2)""\n中文"'))
+  assert.ok(csv.includes('"task","claim","event"'))
+})
+
+test('video analysis uses video detail opens separately from entry visits', () => {
+  const rows: Pick<Analytics, 'daily'> = {daily: [
+    {date: '2026-12-13', event: 'page_view', count: 8, visitors: 3},
+    {date: '2026-12-13', event: 'video_view', count: 4, visitors: 2},
+  ]}
+  assert.equal(analyticsTrend(rows, 1, new Date('2026-12-13T12:00:00+08:00'), 'count', 'video_view')[0]?.views, 4)
+  assert.equal(analyticsTrend(rows, 1, new Date('2026-12-13T12:00:00+08:00'))[0]?.views, 8)
+})
+
+test('event timestamps use Beijing time with milliseconds across date boundaries', () => {
+  assert.equal(eventTimestamp('2026-12-14T16:00:00.123456+00:00'), '2026-12-15 00:00:00.123 +08:00')
+  assert.equal(eventTimestamp('2026-12-15T00:00:00.123+08:00'), '2026-12-15 00:00:00.123 +08:00')
+})
+
+test('analytics shows all chart topics together without tab or topic switching', () => {
+  const view = readFileSync(fileURLToPath(new URL('../views/AnalyticsView.vue', import.meta.url)), 'utf8')
+  assert.ok(view.includes('class="overview-grid"'))
+  assert.ok(view.includes('class="dashboard-numbers"'))
+  assert.ok(!view.includes('activeTab'))
+  assert.ok(!view.includes('detailGroup'))
+  for (const heading of ['领取表现', '视频领取排行', '失败原因', '领取渠道占比', '首次与重复领取', '逐小时趋势', '推荐效果', '三连累计', '逐日事件', '全部事件汇总']) {
+    assert.ok(view.includes(heading), heading)
+  }
+  assert.ok(view.includes('@select="selectRank($event)"'))
+  assert.ok(view.includes('watch([days, creatorId, videoId, source]'))
+})
+
+test('analysis summaries use charts and exact records remain available separately', () => {
+  const view = readFileSync(fileURLToPath(new URL('../views/AnalyticsView.vue', import.meta.url)), 'utf8')
+  assert.ok(!view.includes('<table'))
+  for (const option of ['overviewOption', 'fullRankingOption', 'failureOption', 'repeatOption', 'channelOption', 'hourlyOption', 'dailyOption', 'usageOption']) {
+    assert.ok(view.includes(`:option="${option}"`))
+  }
+  assert.ok(view.includes('<AnalyticsRecords'))
+  const chart = readFileSync(fileURLToPath(new URL('../components/AnalyticsChart.vue', import.meta.url)), 'utf8')
+  assert.ok(chart.includes('PieChart'))
+  assert.ok(chart.includes("emit('select', params.dataIndex)"))
+})
+
+test('record view prioritizes claim lookup and applies advanced filters explicitly', () => {
+  const records = readFileSync(fileURLToPath(new URL('../components/AnalyticsRecords.vue', import.meta.url)), 'utf8')
+  assert.ok(records.includes("ref<EventName | ''>('claim_success')"))
+  assert.ok(records.includes('@submit.prevent="apply"'))
+  assert.ok(records.includes('筛选尚未应用'))
+  assert.ok(records.includes('class="row-details"'))
+  assert.ok(records.includes("query.set('before_time', cursor.time)"))
+  assert.ok(records.includes("if (cutoff.value) query.set('end', cutoff.value)"))
+  assert.ok(records.includes('start.value > end.value'))
+  assert.ok(!records.includes('watch([event, start, end'))
+  const view = readFileSync(fileURLToPath(new URL('../views/AnalyticsView.vue', import.meta.url)), 'utf8')
+  assert.ok(view.includes('recordsAnchor.value?.scrollIntoView'))
+})
+
+test('dashboard links recent claims and video rows to filtered records', () => {
+  const dashboard = readFileSync(fileURLToPath(new URL('../views/DashboardView.vue', import.meta.url)), 'utf8')
+  assert.ok(dashboard.includes("view: 'records', video: row.video_id"))
+  assert.ok(dashboard.includes("view: 'records', video: video.id"))
+  assert.ok(!dashboard.includes('服务端尚未提供领取指标'))
 })
 
 test('daily event filtering preserves zero values, sorts newest first and does not mutate API rows', () => {

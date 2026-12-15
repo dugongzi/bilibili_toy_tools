@@ -4,14 +4,22 @@ import type { EChartsOption } from 'echarts'
 import AnalyticsChart from '../components/AnalyticsChart.vue'
 import { RouterLink } from 'vue-router'
 import { request } from '../utils/api'
-import { analyticsTrend, type Analytics } from '../utils/growth'
+import { analyticsTrend, eventTimestamp, type Analytics, type AnalyticsEventPage } from '../utils/growth'
 import { creators, videos, loading, loadError, refreshWorkData } from '../utils/demo'
 
 onMounted(() => { void refreshWorkData(); void loadAnalytics() })
 const format = new Intl.NumberFormat('zh-CN').format
 const analytics = ref<Analytics | null>(null)
 const analyticsError = ref('')
+const recentClaims = ref<AnalyticsEventPage | null>(null)
+const claimsError = ref('')
+async function loadClaims() {
+  claimsError.value = ''
+  try { recentClaims.value = await request<AnalyticsEventPage>('/work/analytics/events?days=7&event=claim_success&limit=5') }
+  catch { claimsError.value = '最近领取明细加载失败。' }
+}
 async function loadAnalytics() {
+  void loadClaims()
   analyticsError.value = ''
   try { analytics.value = await request<Analytics>('/work/analytics?days=7') }
   catch { analyticsError.value = '增长统计暂不可用。' }
@@ -88,15 +96,24 @@ const shortcuts = [
     <div class="panels">
       <section class="card growth-card">
         <header>
-          <div><span class="growth-eyebrow">资源领取表现</span><h2>近 7 日增长趋势</h2></div>
-          <RouterLink class="analytics-link" to="/analytics">进入分析工作台 →</RouterLink>
+          <div><span class="growth-eyebrow">资源领取表现</span><h2>近 7 天领取表现</h2></div>
+          <RouterLink class="analytics-link" to="/analytics">查看领取统计 →</RouterLink>
         </header>
         <p v-if="analyticsError" role="status">{{ analyticsError }} <button @click="loadAnalytics">重试</button></p>
         <template v-else-if="analytics">
-          <div class="growth-metrics"><div><span>访问访客 <small>UV</small></span><strong>{{ analytics.identity_available ? format(analytics.totals.page_view.visitors) : '—' }}</strong><small>{{ format(analytics.totals.page_view.count) }} 次访问</small></div><div><span>领取访客 <small>UV</small></span><strong>{{ analytics.identity_available ? format(analytics.totals.claim_success.visitors) : '—' }}</strong><small>{{ format(analytics.totals.claim_success.count) }} 次成功领取</small></div><div><span>领取转化率</span><strong>{{ analytics.totals.page_view.count ? (analytics.totals.claim_success.count / analytics.totals.page_view.count * 100).toFixed(2) + '%' : '—' }}</strong><small>领取次数 / 访问次数</small></div></div>
+          <div class="growth-metrics">
+            <div><span>领取成功</span><strong>{{ format(analytics.totals.claim_success.count) }}</strong><small>已发放的领取结果 · 次</small></div>
+            <div><span>领取人数</span><strong>{{ analytics.identity_available ? format(analytics.totals.claim_success.visitors) : '—' }}</strong><small>按匿名访客去重 · 位</small></div>
+            <div><span>入口访问</span><strong>{{ format(analytics.totals.page_view.count) }}</strong><small>进入资源页 · 次</small></div>
+          </div>
           <AnalyticsChart v-if="growthTrend.some(row => row.views || row.claims)" :option="growthOption" :height="280" label="近七日每日访问次数与领取次数趋势图" />
           <div v-else class="growth-empty"><strong>近 7 日暂无访问或领取</strong><p>资源开始产生访问后，趋势将在这里展示。</p></div>
           <p class="growth-note">北京时间 · 每日事件次数，包含重复访问和操作</p>
+          <div class="claims-heading"><h3>最近领取</h3><RouterLink :to="{path: '/analytics', query: {view: 'records'}}">查看全部记录 →</RouterLink></div>
+          <p v-if="claimsError" role="status">{{ claimsError }} <button @click="loadClaims">重试</button></p>
+          <ul v-else-if="recentClaims?.items.length" class="recent-claims"><li v-for="row in recentClaims.items" :key="row.event_id"><time :datetime="row.timestamp">{{ eventTimestamp(row.timestamp).slice(0, 23) }}</time><RouterLink :to="{path: '/analytics', query: {view: 'records', video: row.video_id}}"><strong>{{ row.title }}</strong><small>{{ row.bvid }}</small></RouterLink></li></ul>
+          <p v-else-if="recentClaims" class="growth-note">近 7 天暂无领取记录。</p>
+          <p class="growth-note">北京时间 · 点击视频可查看该视频的领取记录。</p>
         </template>
         <p v-else role="status">正在加载增长统计…</p>
       </section>
@@ -127,7 +144,7 @@ const shortcuts = [
                 <th>视频标题</th>
                 <th>UP 主</th>
                 <th>播放</th>
-                <th>领取</th>
+                <th>领取记录</th>
               </tr>
             </thead>
             <tbody>
@@ -138,7 +155,7 @@ const shortcuts = [
                 </td>
                 <td>{{ video.creator }}</td>
                 <td>{{ format(video.views) }}</td>
-                <td title="服务端尚未提供领取指标">—</td>
+                <td><RouterLink :to="{path: '/analytics', query: {view: 'records', video: video.id}}">查看记录</RouterLink></td>
               </tr>
             </tbody>
           </table>
@@ -172,6 +189,10 @@ const shortcuts = [
 </template>
 
 <style scoped>
+.claims-heading {display:flex; align-items:center; justify-content:space-between; gap:12px; border-top:1px solid #e8edf2; margin-top:22px; padding-top:18px;} .claims-heading h3 {font-size:14px; margin:0;} .claims-heading a {font-size:12px; color:#087f97;}
+.recent-claims {list-style:none; padding:0; margin:12px 0; display:grid; font-size:12px;}
+.recent-claims li {display:grid; grid-template-columns:180px minmax(0,1fr); gap:16px; overflow-wrap:anywhere; padding:12px 0; border-bottom:1px solid #edf1f5;} .recent-claims a {color:#344257; line-height:1.6;} .recent-claims strong {font-weight:500;} .recent-claims small {display:block; margin-top:3px; color:#7b8597;} @media(max-width:650px) {.recent-claims li {grid-template-columns:1fr; gap:5px;}}
+.recent-claims time { color: #7b8597; }
 .dashboard {
   --accent-color: #8bd9f1;
   --blue: #73bfe7;
