@@ -926,12 +926,32 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
             video = await self.client.post('/api/benchmark/videos/import', json={'creator_id': creator['id'], 'bvid': bvid})
             self.assertEqual(video.status_code, 200, video.text)
             self.assertEqual(video.json()['likes'], 78)
+            summary_response = await self.client.get('/api/benchmark/summary')
+            self.assertEqual(summary_response.status_code, 200, summary_response.text)
+            summary_creator = summary_response.json()['creators'][0]
+            self.assertEqual(summary_creator['uid'], uid)
+            self.assertEqual(summary_creator['views'], 456)
+            self.assertEqual(summary_creator['average_views'], 456)
+            self.assertIsNotNone(summary_creator['average_engagement_rate'])
             path = f"/api/benchmark/creators/{creator['id']}/sync"
             for version in (1, 2):
                 response = await self.client.post(path, params={'version': version})
                 self.assertEqual(response.status_code, 200, response.text)
             videos = await self.client.get('/api/benchmark/videos', params={'creator_id': creator['id']})
             self.assertEqual(videos.json()['total'], 1)
+            filtered = await self.client.get('/api/benchmark/videos', params={
+                'uid': uid, 'published_from': '2023-11-14T00:00:00+00:00',
+                'published_to': '2023-11-15T00:00:00+00:00', 'min_views': 400, 'max_views': 500,
+            })
+            self.assertEqual(filtered.status_code, 200, filtered.text)
+            self.assertEqual(filtered.json()['total'], 1)
+            self.assertEqual(filtered.json()['items'][0]['bvid'], bvid)
+            invalid_range = await self.client.get('/api/benchmark/videos', params={
+                'published_from': '2023-11-15T00:00:00+00:00', 'published_to': '2023-11-14T00:00:00+00:00',
+            })
+            self.assertEqual(invalid_range.status_code, 422)
+            invalid_views = await self.client.get('/api/benchmark/videos', params={'min_views': 500, 'max_views': 400})
+            self.assertEqual(invalid_views.status_code, 422)
             self.assertEqual(response.json()['created_by'], creator['created_by'])
         with patch.object(bili_service, 'read_latest_videos', new=AsyncMock(side_effect=HTTPException(504, 'B 站请求超时'))), \
                 patch.object(bili_service, 'fetch_data', side_effect=upstream):

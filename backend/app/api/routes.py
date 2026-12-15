@@ -4,7 +4,7 @@ import json
 import logging
 import secrets
 from contextlib import suppress
-from datetime import timedelta
+from datetime import datetime, timedelta
 from ipaddress import ip_address
 from time import monotonic
 from typing import Annotated, Literal
@@ -1111,17 +1111,39 @@ async def delete_category(space: Space, identity: UUID, version: Annotated[int, 
 
 @router.get('/api/benchmark/summary')
 async def benchmark_summary(actor: Actor, db: DB):
-    rows = (await db.execute(select(BenchmarkCreator.id, BenchmarkCreator.uid, func.count(BenchmarkVideo.id), func.coalesce(func.sum(BenchmarkVideo.views), 0), func.coalesce(func.sum(BenchmarkVideo.likes), 0)).outerjoin(BenchmarkVideo, BenchmarkVideo.creator_id == BenchmarkCreator.id).group_by(BenchmarkCreator.id, BenchmarkCreator.uid))).all()
+    rows = (await db.execute(select(BenchmarkCreator.id, BenchmarkCreator.uid, func.count(BenchmarkVideo.id),
+                                   func.coalesce(func.sum(BenchmarkVideo.views), 0), func.coalesce(func.sum(BenchmarkVideo.likes), 0),
+                                   func.coalesce(func.sum(BenchmarkVideo.favorite), 0), func.coalesce(func.sum(BenchmarkVideo.coin), 0),
+                                   func.coalesce(func.sum(BenchmarkVideo.reply), 0), func.coalesce(func.sum(BenchmarkVideo.share), 0))
+                            .outerjoin(BenchmarkVideo, BenchmarkVideo.creator_id == BenchmarkCreator.id)
+                            .group_by(BenchmarkCreator.id, BenchmarkCreator.uid))).all()
     return {'creator_count': len(rows), 'video_count': sum(row[2] for row in rows), 'views': sum(row[3] for row in rows), 'likes': sum(row[4] for row in rows),
-            'creators': [{'id': str(row[0]), 'uid': row[1], 'video_count': row[2], 'views': row[3]} for row in rows]}
+            'creators': [{'id': str(row[0]), 'uid': row[1], 'video_count': row[2], 'views': row[3], 'likes': row[4],
+                          'average_views': round(row[3] / row[2]) if row[2] else 0,
+                          'average_engagement_rate': round((row[4] + row[5] + row[6] + row[7] + row[8]) * 100 / row[3], 2) if row[3] else None}
+                         for row in rows]}
 
 
 @router.get('/api/benchmark/videos')
 async def benchmark_videos(actor: Actor, db: DB, page: Page = 1, page_size: Size = 50,
                            uid: str = '', search: Annotated[str, Query(max_length=500)] = '',
                            sort: Literal['published_at', 'views', 'likes', 'favorite'] = 'published_at',
-                           direction: Literal['asc', 'desc'] = 'desc', category_id: UUID | None = None):
+                           direction: Literal['asc', 'desc'] = 'desc', category_id: UUID | None = None,
+                           published_from: datetime | None = None, published_to: datetime | None = None,
+                           min_views: int | None = Query(default=None, ge=0), max_views: int | None = Query(default=None, ge=0)):
     statement = select(BenchmarkVideo)
+    if published_from and published_to and published_from > published_to:
+        raise HTTPException(status_code=422, detail='开始日期不能晚于结束日期')
+    if min_views is not None and max_views is not None and min_views > max_views:
+        raise HTTPException(status_code=422, detail='最低播放量不能大于最高播放量')
+    if published_from:
+        statement = statement.where(BenchmarkVideo.published_at >= published_from)
+    if published_to:
+        statement = statement.where(BenchmarkVideo.published_at <= published_to)
+    if min_views is not None:
+        statement = statement.where(BenchmarkVideo.views >= min_views)
+    if max_views is not None:
+        statement = statement.where(BenchmarkVideo.views <= max_views)
     if category_id:
         statement = statement.where(BenchmarkVideo.categories.any(BenchmarkVideoCategory.id == category_id))
     if uid:
