@@ -506,7 +506,7 @@ def parse_subscription_url(value):
 
 
 def public_subscription(row):
-    return {'id': str(row.id), 'display': row.display, 'enabled': row.enabled,
+    return {'id': str(row.id), 'display': row.display, 'url': reveal(row), 'enabled': row.enabled,
             'interval_minutes': row.interval_minutes, 'last_update': row.last_update,
             'last_result': row.last_result, 'next_update': row.next_update,
             'lease_until': row.lease_until, 'progress_total': row.progress_total,

@@ -13,6 +13,18 @@ from app.services import proxy_pool, runtime_logs
 
 
 class ProxyParsingTests(unittest.TestCase):
+    def test_admin_subscription_includes_full_saved_url(self):
+        url = 'https://example.com/subscription/private-path?token=test-value&count=8'
+        with tempfile.TemporaryDirectory() as directory, patch.object(proxy_pool, 'key_path', return_value=Path(directory) / 'key'):
+            encrypted = proxy_pool.cipher(create=True).encrypt(url.encode()).decode()
+            row = SimpleNamespace(id='subscription-id', display='https://example.com', encrypted_url=encrypted,
+                                  enabled=True, interval_minutes=60, last_update=None, last_result='',
+                                  next_update=None, lease_until=None, progress_total=0, progress_done=0,
+                                  progress_failed=0)
+            result = proxy_pool.public_subscription(row)
+            self.assertEqual(result['url'], url)
+            self.assertEqual(result['display'], 'https://example.com')
+
     def test_supported_and_rejected_formats(self):
         value, display = proxy_pool.parse_proxy('socks5://user:password@Example.com:1080')
         self.assertEqual(value, 'socks5://user:password@example.com:1080')
