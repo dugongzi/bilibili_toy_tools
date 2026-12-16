@@ -10,6 +10,7 @@ from app.db import SessionLocal
 from app.models import (AutoSyncConfig, AutoSyncCycle, AutoSyncRun, AutoSyncTask, ManualSyncTask, BenchmarkCreator, BenchmarkVideo,
                         User, WorkCreator, WorkVideo, utcnow)
 from app.services import bili_service
+import httpx
 
 logger = logging.getLogger('app.runtime')
 _worker = None
@@ -230,6 +231,36 @@ class SyncStopped(Exception):
     pass
 
 
+RETRY_DELAYS = (10, 20, 40)
+
+
+async def retry_read(action, ensure_running, details, publish, step, bvid=None):
+    """Retry transient upstream failures while preserving task cancellation and audit history."""
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        await ensure_running()
+        try:
+            result = await action()
+            details['retry'] = None
+            return result
+        except Exception as exc:
+            transient = (isinstance(exc, HTTPException) and exc.status_code in (408, 429, 500, 502, 503, 504)) or isinstance(exc, (httpx.TransportError, TimeoutError))
+            if not transient or attempt == len(RETRY_DELAYS):
+                details['retry'] = None
+                raise
+            delay = RETRY_DELAYS[attempt]
+            retry = {'step': step, 'bvid': bvid, 'attempt': attempt + 1,
+                     'max_attempts': len(RETRY_DELAYS), 'delay_seconds': delay,
+                     'next_at': (utcnow() + timedelta(seconds=delay)).isoformat()}
+            details['retry'] = retry
+            details.setdefault('retries', []).append(dict(retry))
+            await publish()
+            # Check settings frequently so disabling a task also stops queued retries.
+            for _ in range(delay):
+                await asyncio.sleep(1)
+                await ensure_running()
+    raise RuntimeError('重试次数异常')
+
+
 async def run_job(job):
     scope = job.get('scope', 'all')
     details = {'profile': 'pending' if scope in ('all', 'profile') else 'not_requested',
@@ -253,7 +284,8 @@ async def run_job(job):
         await ensure_running()
         await asyncio.sleep(1)
         await ensure_running()
-        video = await bili_service.read_video(bvid, job['creator_id'], job['uid'])
+        video = await retry_read(lambda: bili_service.read_video(bvid, job['creator_id'], job['uid']),
+                                 ensure_running, details, lambda: checkpoint(job, details), details['stage'], bvid)
         if not await save_video(job, video):
             raise SyncStopped('任务已停止或作者已删除')
 
@@ -266,7 +298,8 @@ async def run_job(job):
         await checkpoint(job, details)
         if scope in ('all', 'profile'):
             try:
-                profile = await bili_service.read_creator(job['uid'])
+                profile = await retry_read(lambda: bili_service.read_creator(job['uid']), ensure_running,
+                                           details, lambda: checkpoint(job, details), 'profile')
                 if not await save_profile(job, profile):
                     raise SyncStopped('任务已停止或作者已删除')
                 details['profile'] = 'ok'
@@ -292,7 +325,8 @@ async def run_job(job):
             await ensure_running()
             list_limit = (job['latest_limit'] if scope == 'latest' else job['existing_limit'] if scope == 'history'
                           else max(job['latest_limit'], job['existing_limit']))
-            bvids = await bili_service.read_latest_video_ids(job['uid'], list_limit)
+            bvids = await retry_read(lambda: bili_service.read_latest_video_ids(job['uid'], list_limit),
+                                    ensure_running, details, lambda: checkpoint(job, details), 'latest_list')
             await ensure_running()
         except SyncStopped:
             raise
@@ -407,6 +441,7 @@ async def run_job(job):
         logger.exception('定期同步任务异常 space=%s uid=%s run=%s', job['space'], job['uid'], job['id'])
         return details
     finally:
+        details['retry'] = None
         async with SessionLocal() as db:
             await lock(db)
             run = await db.get(AutoSyncRun, job['id'])

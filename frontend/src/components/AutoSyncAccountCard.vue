@@ -3,6 +3,8 @@ import { computed } from 'vue'
 import { syncAccountFraction, syncSubtaskFraction } from '../utils/autoSyncProgress'
 
 interface Details {
+  retry?: {attempt: number; max_attempts: number; next_at: string; step: string; bvid?: string} | null
+  retries?: unknown[]
   profile?: string; latest?: string; history?: string; stage?: string; current_bvid?: string | null
   latest_done?: number; latest_total?: number | null; imported_or_updated?: number
   existing_done?: number; existing_total?: number | null; refreshed?: number; history_reused?: number
@@ -71,6 +73,8 @@ function syncPart(key: string) {
       <div class="account-actions"><span class="state" :class="showManual ? account.manual?.status : account.status">{{ showManual ? `手动${statusText(account.manual?.status)}` : statusText(account.status) }}</span><span v-if="account.manual?.status === 'pending'" class="manual-state">手动排队中</span><button type="button" class="sync-button" :disabled="submitting || manualBusy" :aria-label="`同步 ${account.creator_name} 的全部任务`" @click="emit('sync', 'all')">同步全部</button></div>
     </header>
     <div class="account-meta"><span v-if="account.position != null">本轮第 {{ account.position + 1 }} 个</span><span>本地 {{ account.video_count }} 条</span><span v-if="account.status !== 'running' && account.next_due_at">下次同步 {{ new Date(account.next_due_at).toLocaleString('zh-CN') }}</span></div>
+    <p v-if="details.retry" class="retry-notice" role="status">正在等待重试 {{ details.retry.attempt }} / {{ details.retry.max_attempts }} · {{ new Date(details.retry.next_at).toLocaleTimeString('zh-CN') }} 再次尝试可用出口 <span v-if="details.retry.bvid">· {{ details.retry.bvid }}</span></p>
+    <p v-else-if="details.retries?.length" class="retry-history">本次已重试 {{ details.retries.length }} 次</p>
     <div class="account-progress"><span>{{ showManual ? '手动任务进度' : account.status === 'waiting' && hasRun ? '上次进度' : '账号进度' }}</span><progress :value="overall" max="100" :aria-label="`账号进度 ${overall}%`"></progress><strong>{{ overall }}%</strong></div>
     <div class="subtasks">
       <div v-for="part in parts" :key="part.key" class="subtask" :class="[part.key, part.status ?? 'pending']">
@@ -86,6 +90,8 @@ function syncPart(key: string) {
 
 <style scoped>
 .account-tasks { min-width: 0; padding: 10px 0 9px; border-bottom: 1px dashed #bdcfd5; }
+.retry-notice {padding:9px 12px; border:1px solid var(--ink); border-radius:4px; background:#fff9b5; color:#614c00; line-height:1.6;}
+.retry-history {font-size:11px; color:#586b7d;}
 .account-tasks:first-of-type { padding-top: 7px; }
 .account-tasks:last-child { padding-bottom: 3px; border-bottom: 0; }
 .account-heading, .identity, .account-meta, .account-progress, .subtask-row { display: flex; align-items: center; }

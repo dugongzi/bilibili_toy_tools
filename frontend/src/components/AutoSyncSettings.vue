@@ -17,6 +17,15 @@ const runs = ref<Run[]>([])
 const busy = ref(false)
 const cycle = ref<CycleResponse>({cycle: null, counts: {}, total: 0})
 const accounts = ref<Account[]>([])
+const accountSearch = ref('')
+const taskFilter = ref('all')
+const visibleAccounts = computed(() => accounts.value.filter(account => {
+  const keyword = accountSearch.value.trim().toLowerCase()
+  const matches = !keyword || `${account.creator_name} ${account.creator_uid} ${account.owner_name ?? ''}`.toLowerCase().includes(keyword)
+  const active = account.status === 'running' || account.manual?.status === 'running'
+  const failed = ['partial', 'interrupted', 'failed'].includes(account.status === 'waiting' ? account.last_status ?? '' : account.status) || ['partial', 'interrupted', 'failed'].includes(account.manual?.status ?? '')
+  return matches && (taskFilter.value === 'all' || (taskFilter.value === 'running' ? active : taskFilter.value === 'failed' ? failed : account.status === 'pending'))
+}).sort((a, b) => Number(b.status === 'running' || b.manual?.status === 'running') - Number(a.status === 'running' || a.manual?.status === 'running')))
 const savedEnabled = ref(false)
 const savedHistoryLimit = ref(10)
 const manualSubmitting = ref<Record<string, boolean>>({})
@@ -156,12 +165,14 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearInterval(timer); sequen
         <p v-if="cycle.cycle">{{ cycle.cycle.status === 'running' ? (config.enabled ? '本轮进行中' : '本轮已暂停') : '最近一轮已结束' }} · {{ new Date(cycle.cycle.created_at).toLocaleString('zh-CN') }}<span v-if="cycle.cycle.finished_at"> 至 {{ new Date(cycle.cycle.finished_at).toLocaleString('zh-CN') }}</span></p>
         <p v-else>{{ savedEnabled ? '尚未创建轮次，正在等待调度。' : '定期同步已关闭。' }}</p>
       </div>
-      <p class="list-hint">总进度包含当前账号的处理进度；已处理包括成功、失败、中断和跳过。每 5 秒更新。</p>
+      <p class="list-hint">临时网络错误会在 10、20、40 秒后重试，自动尝试可用代理并保留失败节点冷却。每 5 秒更新状态。</p>
+      <div class="task-filters"><input v-model="accountSearch" type="search" placeholder="搜索账号、UID 或所属用户" aria-label="搜索周期任务"><select v-model="taskFilter" aria-label="任务状态筛选"><option value="all">全部任务</option><option value="running">正在执行</option><option value="pending">等待执行</option><option value="failed">需要处理</option></select><span>{{ visibleAccounts.length }} / {{ accounts.length }} 个账号</span></div>
       <div v-if="accounts.length" class="task-list" tabindex="0" aria-label="周期任务清单，可滚动查看">
         <div class="notebook-sheet">
           <div class="sheet-margin" aria-hidden="true"><i></i><i></i><i></i></div>
           <div class="sheet-content"><div class="sheet-title"><strong>同步待办</strong><span>{{ accounts.length }} 个账号</span></div>
-            <AutoSyncAccountCard v-for="account in accounts" :key="`${account.space}-${account.id}`"
+            <p v-if="!visibleAccounts.length">没有符合筛选条件的任务。</p>
+            <AutoSyncAccountCard v-for="account in visibleAccounts" :key="`${account.space}-${account.id}`"
               :account="account" :history-limit="savedHistoryLimit" :submitting="!!manualSubmitting[`${account.space}-${account.id}`]"
               @sync="runManual(account, $event)" />
           </div>
@@ -188,6 +199,12 @@ button { flex-shrink: 0; padding: 7px 10px; border: 2px solid #171717; border-ra
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 15px; }.fields label { display: grid; align-content: start; gap: 6px; color: #48575e; font-weight: 700; }.fields input { width: 100%; min-width: 0; padding: 8px; border: 1px solid #80949c; border-radius: 4px; background: #fff; color: #171717; font: inherit; }.fields small { color: #667b85; font-size: 10px; font-weight: 500; line-height: 1.4; }
 .settings-footer { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-top: 12px; }.settings-footer p { margin: 0; }.settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }.save-button { background: #ffef00; }
 .sync-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: stretch; gap: 16px; margin-top: 18px; }
+.sync-columns {grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);}
+.task-filters {display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:12px 0;}
+.task-filters input,.task-filters select {padding:8px; border:var(--outline); border-radius:4px; background:white; color:var(--ink); font:inherit; min-width:0;}
+.task-filters input {flex:1; min-width:160px;}
+.sheet-margin {display:none;}
+.sheet-content {padding:14px;}
 .audit { min-width: 0; padding: 14px; border: 1px solid #b9cbd1; border-radius: 5px; background: #fff; }.audit > h3 { display: flex; align-items: center; gap: 8px; }.audit > h3::before { content: ''; flex: none; width: 10px; height: 10px; border: 1.5px solid #171717; border-radius: 2px; background: #ffef00; }.audit > p { margin: 9px 0; }
 .cycle-overview { margin-top: 10px; padding: 11px 12px; border: 2px solid #171717; border-radius: 5px; background: #e1f6ff; }.cycle-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }.cycle-heading div { display: grid; gap: 2px; }.cycle-heading strong { font-size: 13px; }.cycle-heading span, .cycle-overview p { color: #536a74; font-size: 11px; }.cycle-heading b { font-size: 21px; line-height: 1; }.cycle-heading b small { font-size: 11px; }.cycle-overview > progress { margin: 8px 0 7px; height: 10px; }.cycle-overview p { margin: 6px 0 0; line-height: 1.4; }.progress-summary { display: flex; flex-wrap: wrap; gap: 2px 10px; }.progress-summary span { color: #536a74; font-size: 11px; }.audit > .list-hint { margin: 8px 0; color: #667b85; font-size: 11px; }
 progress { display: block; width: 100%; height: 8px; border: 1px solid #171717; border-radius: 4px; appearance: none; background: #fff; overflow: hidden; } progress::-webkit-progress-bar { background: #fff; } progress::-webkit-progress-value { background: #66daff; } progress::-moz-progress-bar { background: #66daff; }

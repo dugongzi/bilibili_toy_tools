@@ -8,6 +8,17 @@ import { eventTimestamp } from './growth.ts'
 import { analyticsCsv } from './analytics-export.ts'
 import {distributionChart, horizontalChart, timeChart, usageChart} from './analytics-charts.ts'
 
+test('scheduled task list supports filtering and shows retry status', () => {
+  const settings = readFileSync(fileURLToPath(new URL('../components/AutoSyncSettings.vue', import.meta.url)), 'utf8')
+  const card = readFileSync(fileURLToPath(new URL('../components/AutoSyncAccountCard.vue', import.meta.url)), 'utf8')
+  assert.ok(settings.includes('v-model="accountSearch"'))
+  assert.ok(settings.includes('v-model="taskFilter"'))
+  assert.ok(settings.includes('account in visibleAccounts'))
+  assert.ok(card.includes('details.retry.attempt'))
+  assert.ok(card.includes('details.retry.next_at'))
+  assert.ok(card.includes('details.retries.length'))
+})
+
 test('acquisition shows daily and channel charts with direct sync and no JSON upload', () => {
   const view = readFileSync(fileURLToPath(new URL('../components/AcquisitionPanel.vue', import.meta.url)), 'utf8')
   assert.ok(view.includes(':option="dailyOption"'))
