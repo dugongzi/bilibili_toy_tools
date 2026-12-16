@@ -17,6 +17,17 @@ test('acquisition shows daily and channel charts with direct sync and no JSON up
   assert.ok(!view.includes('JSON.parse'))
 })
 
+test('accounts support selecting creators and syncing the latest videos with a default of one', () => {
+  const view = readFileSync(fileURLToPath(new URL('../views/AccountsView.vue', import.meta.url)), 'utf8')
+  assert.ok(view.includes('const batchLimit = ref(1)'))
+  assert.ok(view.includes('v-model="selectedIds"'))
+  assert.ok(view.includes('@change="toggleVisible"'))
+  assert.ok(view.includes('@click="syncSelected"'))
+  assert.ok(view.includes('for (const [index, creator] of targets.entries())'))
+  assert.ok(view.includes('syncWorkLatestVideos(creator, limit, event =>'))
+  assert.ok(view.includes('selectedIds.value = failed.map(row => row.id)'))
+})
+
 test('received download and copy counts remain visible when claim linkage is missing', () => {
   const data = {totals: {download_click: {count: 1, visitors: 1}, prompt_copy: {count: 1, visitors: 1}, skill_read: {count: 1, visitors: 1}},
     claim_cohort: {claims: 1, stages: {download_click: 0, prompt_copy: 0, skill_read: 1}}}

@@ -37,6 +37,58 @@ const editToyUrl = ref('')
 const editCategoryIds = ref<string[]>([])
 const categoryFilter = ref('')
 const filteredCreators = computed(() => creators.value.filter(creator => !categoryFilter.value || creator.categoryIds.includes(categoryFilter.value)))
+const selectedIds = ref<string[]>([])
+const batchLimit = ref(1)
+const batchRunning = ref(false)
+const batchStatus = ref('')
+const batchResults = ref<{ id: string; name: string; message: string; failed: boolean }[]>([])
+const allVisibleSelected = computed(() => filteredCreators.value.length > 0 && filteredCreators.value.every(row => selectedIds.value.includes(row.id)))
+function toggleVisible() {
+  const visible = new Set(filteredCreators.value.map(row => row.id))
+  selectedIds.value = allVisibleSelected.value
+    ? selectedIds.value.filter(id => !visible.has(id))
+    : [...new Set([...selectedIds.value, ...visible])]
+}
+async function syncSelected() {
+  if (busy.value || loading.value) return
+  const targets = creators.value.filter(row => selectedIds.value.includes(row.id))
+  if (!targets.length) return
+  if (!Number.isInteger(batchLimit.value) || batchLimit.value < 1 || batchLimit.value > 1000) {
+    error.value = '请输入 1–1000 之间的整数。'
+    return
+  }
+  const limit = batchLimit.value
+  const controller = new AbortController()
+  syncController = controller
+  busy.value = true
+  batchRunning.value = true
+  batchResults.value = []
+  error.value = ''
+  try {
+    for (const [index, creator] of targets.entries()) {
+      if (controller.signal.aborted) break
+      batchStatus.value = `正在同步 ${index + 1} / ${targets.length} · ${creator.name}`
+      const toast = createSyncToast(creator.name)
+      let skipped = 0
+      try {
+        const count = await syncWorkLatestVideos(creator, limit, event => {
+          if (event.stage === 'detail_failed') skipped++
+          toast.progress(event)
+        }, controller.signal)
+        toast.finish(count)
+        batchResults.value.push({id: creator.id, name: creator.name, message: `已同步 ${count} 条，跳过 ${skipped} 条`, failed: skipped > 0})
+      } catch (cause) {
+        toast.fail(cause)
+        batchResults.value.push({id: creator.id, name: creator.name, message: errorMessage(cause), failed: true})
+      }
+    }
+    const failed = batchResults.value.filter(row => row.failed)
+    selectedIds.value = failed.map(row => row.id)
+    batchStatus.value = controller.signal.aborted ? '批量同步已停止，请刷新确认服务端结果。' : `同步完成，共处理 ${batchResults.value.length} 个账号，${failed.length} 个账号需要核对。`
+    await loadWorkData()
+  } catch (cause) { error.value = errorMessage(cause) }
+  finally { busy.value = false; batchRunning.value = false; syncController = undefined }
+}
 const selectedCreator = computed(() => creators.value.find(creator => creator.uid === deletingUid.value))
 const videoCounts = computed(() => new Map(creators.value.map((creator) => [creator.uid, videos.value.filter((video) => video.uid === creator.uid).length])))
 
@@ -107,10 +159,10 @@ async function deleteCreator() {
 }
 
 const syncUid = ref<string | null>(null)
-const syncLimit = ref(5)
+const syncLimit = ref(1)
 function openSync(uid: string) {
   syncUid.value = uid
-  syncLimit.value = 5
+  syncLimit.value = 1
   error.value = ''
 }
 async function syncCreator() {
@@ -150,9 +202,19 @@ async function syncCreator() {
     <div v-if="loadError" class="storage-error" role="alert">{{ loadError }} <button :disabled="loading || busy" @click="closeDialogs(); refreshWorkData()">刷新数据</button></div>
     <fieldset :disabled="loading || busy" style="border: 0; padding: 0; margin: 0">
     <label class="category-filter">账号分类 <select v-model="categoryFilter"><option value="">全部分类</option><option v-if="categoryFilter && !creatorCategories.some(item => item.id === categoryFilter)" :value="categoryFilter">原筛选分类已删除</option><option v-for="category in creatorCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
+    <section class="batch-panel" aria-label="批量同步视频">
+      <label class="batch-select"><input type="checkbox" :checked="allVisibleSelected" :indeterminate="!allVisibleSelected && filteredCreators.some(row => selectedIds.includes(row.id))" @change="toggleVisible">全选当前列表</label>
+      <span>已选 {{ creators.filter(row => selectedIds.includes(row.id)).length }} 个账号</span>
+      <button class="secondary-button" type="button" :disabled="!selectedIds.length" @click="selectedIds = []">清空选择</button>
+      <label class="batch-count">每个账号最近 <input v-model.number="batchLimit" type="number" min="1" max="1000" step="1" aria-label="每个账号同步的视频数量"> 个视频</label>
+      <button class="primary-button" type="button" :disabled="!selectedIds.length || busy || loading" @click="syncSelected">{{ batchRunning ? '正在批量同步…' : '一键同步选中账号' }}</button>
+      <p v-if="batchStatus" class="batch-status" role="status">{{ batchStatus }}</p>
+      <ul v-if="batchResults.length" class="batch-results"><li v-for="result in batchResults" :key="result.id" :class="{ failed: result.failed }"><strong>{{ result.name }}</strong> · {{ result.message }}</li></ul>
+    </section>
     <section class="account-grid" aria-label="UP 主列表">
       <article v-for="creator in filteredCreators" :key="creator.uid" class="account-card">
         <div class="card-heading">
+          <input v-model="selectedIds" type="checkbox" :value="creator.id" :aria-label="`选择账号 ${creator.name}`">
           <span class="avatar" :style="{ background: creator.color }"><img v-if="creator.avatar_url && failedAvatars[creator.id] !== creator.avatar_url" :src="creator.avatar_url" :alt="`${creator.name}的头像`" referrerpolicy="no-referrer" @error="failedAvatars[creator.id] = creator.avatar_url"><template v-else>{{ creator.initials }}</template></span>
           <div class="creator-name"><h2>{{ creator.name }}</h2><p>{{ creator.uid.startsWith('demo-') ? 'UID 待解析' : `UID ${creator.uid}` }}</p></div>
 
@@ -185,7 +247,7 @@ async function syncCreator() {
         <form @submit.prevent="syncCreator">
           <label for="sync-limit">本次同步数量</label>
           <input id="sync-limit" v-model.number="syncLimit" type="number" min="1" max="1000" step="1" required :disabled="busy">
-          <p class="demo-hint">默认 5 条，可输入 1–1000 的整数。详情失败会跳过并记录，成功的视频继续保存。完整账号资料请使用“刷新资料”。</p>
+          <p class="demo-hint">默认 1 条，可输入 1–1000 的整数。详情失败会跳过并记录，成功的视频继续保存。完整账号资料请使用“刷新资料”。</p>
 
           <footer class="dialog-actions"><button class="secondary-button" type="button" @click="syncUid = null">取消</button><button class="primary-button" type="submit" :disabled="busy">开始同步</button></footer>
         </form>
@@ -311,4 +373,14 @@ button, input { font: inherit; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 23px; }
 @media (max-width: 980px) { .account-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .page-heading { align-items: flex-start; } h1 { font-size: 22px; } .account-grid { grid-template-columns: 1fr; gap: 12px; } .account-card { padding: 18px; } }
+.batch-panel {display:flex; align-items:center; flex-wrap:wrap; gap:14px; padding:18px; margin-bottom:22px; background:#e4f9ff; font-size:13px;}
+.batch-select,.batch-count {display:flex; align-items:center; gap:8px;}
+.batch-count {margin-left:auto; flex-wrap:wrap;}
+.batch-count input {width:84px; padding:8px; border:var(--outline); border-radius:5px; background:white; color:var(--ink);}
+.batch-status,.batch-results {flex-basis:100%; overflow-wrap:anywhere;}
+.batch-status {font-weight:700;}
+.batch-results {margin:0; padding-left:20px; max-height:240px; overflow:auto; line-height:1.9;}
+.batch-results .failed {color:#963c26;}
+.account-card:has(.card-heading>input:checked) {background:#fffde3; outline:2px solid #007ca9; outline-offset:3px;}
+@media(max-width:700px) {.batch-count {margin-left:0; width:100%;} .batch-panel>.primary-button {width:100%;}}
 </style>
