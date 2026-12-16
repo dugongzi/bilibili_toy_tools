@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, Request
 from sqlalchemy import func, select
 
 from app.auth import Actor, DB
+from app.services import acquisition
 from app.models import AnalyticsEvent, RecommendationScheme, WorkCreator, WorkVideo, VideoTask
 from app.schemas import BatchImport, BatchPreview, PublicEvent, RecommendationInput, RecommendationUpdate, VideoLinkImport
 from app.services.public_images import thumbnail
@@ -21,6 +22,29 @@ def valid_days(days: int = 7):
 
 
 Days = Annotated[int, Depends(valid_days)]
+
+
+@router.get('/api/work/analytics/acquisition')
+async def acquisition_report(actor: Actor, db: DB, days: Annotated[int, Query(ge=1, le=90)] = 90):
+    return await acquisition.report(db, actor.id, days)
+
+
+@router.post('/api/work/analytics/acquisition')
+async def import_acquisition(actor: Actor, db: DB, rows: list[dict]):
+    try:
+        return {'records': await acquisition.save(db, actor.id, rows)}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post('/api/work/analytics/acquisition/sync')
+async def sync_acquisition(actor: Actor, db: DB):
+    try:
+        return {'records': await acquisition.sync(db, actor.id)}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except acquisition.WpsQueryError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 async def entry_creator(entry, db):

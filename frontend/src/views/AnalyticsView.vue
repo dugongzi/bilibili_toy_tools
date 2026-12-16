@@ -4,6 +4,7 @@ import type { EChartsOption } from 'echarts'
 import {useRoute} from 'vue-router'
 import AnalyticsChart from '../components/AnalyticsChart.vue'
 import AnalyticsRecords from '../components/AnalyticsRecords.vue'
+import AcquisitionPanel from '../components/AcquisitionPanel.vue'
 import { request } from '../utils/api'
 import {distributionChart, horizontalChart, timeChart, usageChart} from '../utils/analytics-charts'
 import { creators, videos, refreshWorkData, loadError, errorMessage } from '../utils/demo'
@@ -156,22 +157,23 @@ onBeforeUnmount(() => { generation++ })
         <button class="primary" @click="openRecords">查领取记录 ↓</button>
       </section>
       <p v-if="!data.identity_available" class="notice" role="status">匿名访客识别未启用，人数及推荐归因暂不可用，事件次数正常显示。</p>
-      <section class="overview-grid" aria-label="全部统计图表">
+      <section class="analysis-group"><div class="group-heading"><h2>领取概况</h2><p>访问趋势、资源表现与领取后的使用情况</p></div><div class="overview-grid overview-primary">
         <article class="panel wide"><div class="section-heading"><h2>访问与领取趋势</h2><div class="detail-controls"><button :aria-pressed="trendMetric === 'count'" @click="trendMetric = 'count'">次数</button><button :disabled="!data.identity_available" :aria-pressed="trendMetric === 'visitors'" @click="trendMetric = 'visitors'">访客 UV</button></div></div><AnalyticsChart :option="trendOption" :height="245" label="每日访问与领取趋势" /></article>
         <article class="panel"><div class="section-heading"><h2>领取表现</h2><small>次数</small></div><AnalyticsChart :option="overviewOption" :height="245" label="访问、领取成功、失败次数对比" /></article>
         <article class="panel wide"><div class="section-heading"><h2>视频领取排行</h2><small>按人数 · 点击条形查记录</small></div><div class="chart-scroll"><AnalyticsChart v-if="data.ranking.length" :option="fullRankingOption" :height="Math.max(260, data.ranking.length * 35)" label="视频领取人数排行" @select="selectRank($event)" /><p v-else class="empty-state">暂无领取记录</p></div></article>
         <article class="panel"><div class="section-heading"><h2>领取后使用</h2><small>{{ format(data.claim_cohort.claims) }} 次领取</small></div><AnalyticsChart :option="usageOption" :height="260" label="已收到事件次数和已关联领取记录数对比" /><p class="mini-note">事件次数表示实际收到的上报，包含重复点击。关联记录数按领取 ID 去重，缺少 ID 时为 0，不表示事件未收到。</p></article>
-        <article class="panel"><h2>失败原因</h2><AnalyticsChart v-if="data.failures.some(row => row.count)" :option="failureOption" :height="260" label="领取失败原因占比" /><p v-else class="empty-state">暂无失败上报</p><p class="mini-note">仅包含客户端成功上报的失败。</p></article>
+        </div></section><section class="analysis-group"><div class="group-heading"><h2>渠道与领取构成</h2></div><div class="overview-grid overview-composition"><article class="panel"><h2>失败原因</h2><AnalyticsChart v-if="data.failures.some(row => row.count)" :option="failureOption" :height="260" label="领取失败原因占比" /><p v-else class="empty-state">暂无失败上报</p><p class="mini-note">仅包含客户端成功上报的失败。</p></article>
         <article class="panel"><h2>领取渠道占比</h2><AnalyticsChart v-if="data.channels.some(row => row.claims)" :option="channelOption" :height="260" label="领取渠道环形图" /><p v-else class="empty-state">暂无渠道领取数据</p></article>
         <article class="panel"><h2>首次与重复领取</h2><AnalyticsChart v-if="data.totals.claim_success.count" :option="repeatOption" :height="260" label="首次、重复及身份缺失领取构成" /><p v-else class="empty-state">暂无领取记录</p><p class="mini-note">首次指所选期间内同视频同匿名访客首次出现。</p></article>
-        <article class="panel wide"><h2>逐小时趋势</h2><AnalyticsChart v-if="data.hourly.length" :option="hourlyOption" :height="260" label="逐小时访问和领取趋势" /><p v-else class="empty-state">暂无逐小时记录</p><p class="mini-note">北京时间，仅显示有事件的时段。</p></article>
+        </div></section><section class="analysis-group"><div class="group-heading"><h2>效果与行为分析</h2></div><div class="overview-grid overview-details"><article class="panel wide"><h2>逐小时趋势</h2><AnalyticsChart v-if="data.hourly.length" :option="hourlyOption" :height="260" label="逐小时访问和领取趋势" /><p v-else class="empty-state">暂无逐小时记录</p><p class="mini-note">北京时间，仅显示有事件的时段。</p></article>
         <article class="panel"><h2>各渠道访问与领取</h2><AnalyticsChart v-if="data.channels.length" :option="channelComparisonOption" :height="260" label="渠道访问和领取柱状对比" /><p v-else class="empty-state">暂无渠道数据</p></article>
         <article class="panel wide"><div class="section-heading"><h2>推荐效果</h2><small>曝光 {{ format(recommendationTotals.impressions) }} · 点击 {{ format(recommendationTotals.clicks) }} · 归因领取 {{ data.identity_available ? format(recommendationTotals.claims) : '—' }}</small></div><AnalyticsChart v-if="data.recommendation_effects.length" :option="recommendationOption" :height="280" label="推荐曝光、点击及归因领取比较" /><p v-else class="empty-state">暂无推荐数据</p><p v-if="schemeError" role="status">{{ schemeError }}</p><p class="mini-note">24 小时归因窗口，同一访客、同一视频的有效推荐点击。</p></article>
         <article class="panel"><h2>三连累计</h2><AnalyticsChart :option="cumulativeOption" :height="230" label="三连累计次数及涉及身份数量" /><p class="mini-note">累计值不受日期筛选影响，次数和身份数量单位不同。</p></article>
         <article class="panel wide"><div class="section-heading"><h2>逐日事件</h2><label>行为<select v-model="detailEvent"><option value="">访问、领取与失败</option><option v-for="(label, key) in eventLabels" :key="key" :value="key">{{ label }}</option></select></label></div><AnalyticsChart :option="dailyOption" :height="290" label="每日行为次数变化" /></article>
         <article class="panel"><h2>全部事件汇总</h2><AnalyticsChart :option="eventOption" :height="390" label="所有事件累计次数比较" /></article>
-      </section>
+      </div></section>
     </template>
+    <AcquisitionPanel v-if="!creatorId && !videoId && source === 'production'" :refresh="recordRefresh" />
     <section ref="recordsAnchor" class="records-anchor" aria-label="具体领取记录"><AnalyticsRecords :refresh-token="recordRefresh" :days="days" :creator-id="creatorId" :video-id="videoId" :source="source" /></section>
     <details class="definitions"><summary>统计口径与历史数据说明</summary><div><p>时间统一按北京时间显示。领取人数按匿名访客去重，更换设备或清理浏览器存储可能被视为新访客。</p><p>领取成功表示后端发放结果，客户端收到结果、下载点击和 Skill 阅读是不同事件。下载点击无法证明下载完成。</p><p>新版本开始区分正式与测试数据、采集视频详情打开并关联领取 ID。历史测试来源和缺失行为无法回补。旧数据仍保留在正式数据中。</p><p v-if="data">{{ data.identity_note }}</p></div></details>
   </div>

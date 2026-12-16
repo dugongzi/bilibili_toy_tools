@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     )
     app_name: str = 'BilibiliToyTools'
     debug: bool = False
+    acquisition_dir: Path | None = None
     runtime_log_dir: str = 'logs/runtime'
     runtime_log_batch_bytes: int = Field(default=5 * 1024 * 1024, ge=64 * 1024, le=64 * 1024 * 1024)
     runtime_log_batches: int = Field(default=10, ge=2, le=100)

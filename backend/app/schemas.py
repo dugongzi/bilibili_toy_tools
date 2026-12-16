@@ -29,6 +29,9 @@ class QwenConfigInput(Input):
     h5_url: str = Field(default='', max_length=2048)
     official_url: str = Field(default='', max_length=2048)
     toy_short_url: str = Field(default='', max_length=2048)
+    wps_share_id: str = Field(default='', max_length=2048)
+    acquisition_auto_sync: bool = Field(default=True, strict=True)
+    acquisition_sync_minutes: int = Field(default=360, ge=5, le=10080, strict=True)
     banner_headline: str = Field(default='千问 AI 办公', max_length=200)
     banner_title: str = Field(default='让 AI 帮你高效办公', max_length=200)
     banner_desc: str = Field(default='体验千问，开启智能办公', max_length=2000)
@@ -60,6 +63,19 @@ class QwenConfigInput(Input):
             raise ValueError('链接必须是 HTTP(S) 地址')
         parsed.port
         return value
+
+    @field_validator('wps_share_id')
+    @classmethod
+    def wps_share_id_code(cls, value):
+        if not value:
+            return ''
+        code = value
+        if '://' in value:
+            parts = [part for part in urlsplit(value).path.split('/') if part]
+            code = parts[-1] if parts else ''
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', code):
+            raise ValueError('快查表单请填写 shareId 或快查页面链接')
+        return code
 
 
 class QwenConfigUpdate(QwenConfigInput):

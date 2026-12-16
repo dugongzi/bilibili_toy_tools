@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import suppress
+from app.services.acquisition import sync_wps_loop, watch_exports
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -38,10 +40,20 @@ async def lifespan(app):
     proxy_runtime = await proxy_pool.load_runtime_settings()
     bili_service.apply_concurrency(proxy_runtime)
     auto_sync.start()
+    importer = asyncio.create_task(watch_exports()) if settings.acquisition_dir else None
+    syncer = asyncio.create_task(sync_wps_loop())
     runtime_logs.log_event(logging.INFO, 'startup')
     try:
         yield
     finally:
+        if importer:
+            importer.cancel()
+            with suppress(asyncio.CancelledError):
+                await importer
+        if syncer:
+            syncer.cancel()
+            with suppress(asyncio.CancelledError):
+                await syncer
         await auto_sync.stop()
         await proxy_pool.stop()
         await bili_service.close_bili_client()

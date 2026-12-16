@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, String, Table, Text, Column, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -96,6 +96,15 @@ proxy_subscription_endpoints = Table(
     Column('subscription_id', ForeignKey('proxy_subscriptions.id', ondelete='CASCADE'), primary_key=True),
     Column('endpoint_id', ForeignKey('proxy_endpoints.id', ondelete='CASCADE'), primary_key=True),
 )
+
+
+class Acquisition(Base):
+    __tablename__ = 'acquisition_daily'
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    day: Mapped[date] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(100), primary_key=True)
+    count: Mapped[int]
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class QwenConfig(Versioned, Base):

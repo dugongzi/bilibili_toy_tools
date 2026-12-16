@@ -9,12 +9,14 @@ import { watchToast } from '../utils/toast'
 type TextKey = 'brand_name' | 'download_url' | 'download_url_macos' | 'h5_url' | 'official_url' | 'toy_short_url' | 'banner_headline' | 'banner_title'
   | 'banner_desc' | 'banner_tag' | 'banner_pill1' | 'banner_pill2' | 'banner_foot' | 'banner_btn'
   | 'modal_title' | 'modal_sub' | 'perk1_top' | 'perk1_bot' | 'perk2_top' | 'perk2_bot'
-  | 'perk3_top' | 'perk3_bot' | 'modal_btn' | 'os_text'
+  | 'perk3_top' | 'perk3_bot' | 'modal_btn' | 'os_text' | 'wps_share_id'
 type QwenConfig = Record<TextKey, string> & {
   version: number
   enabled: boolean
   banner_enabled: boolean
   two_step_unlock: boolean
+  acquisition_auto_sync: boolean
+  acquisition_sync_minutes: number
 }
 interface TextField { key: TextKey; label: string; max: number; multiline?: boolean }
 const bannerFields: TextField[] = [
@@ -134,6 +136,9 @@ onMounted(() => { void refresh() })
             <label class="wide">手机活动链接（H5）<input v-model="config.h5_url" type="url" pattern="https?://.+" maxlength="2048" placeholder="https://…" /><small>用于手机端活动页入口。支持 HTTP(S)，可留空。</small></label>
             <label class="wide">官网链接<input v-model="config.official_url" type="url" pattern="https?://.+" maxlength="2048" placeholder="https://…" /><small>保存千问官网地址，当前尚无独立官网跳转入口。支持 HTTP(S)，可留空。</small></label>
             <label class="wide">站点回流短链<input v-model="config.toy_short_url" type="url" pattern="https?://.+" maxlength="2048" placeholder="https://…" /><small>用于 Skill 正文末尾的回流提示，建议 AI 在任务完成后向用户推荐此链接。支持 HTTP(S)，留空则不添加回流提示。</small></label>
+            <label class="wide">快查表单（拉新查询）<input v-model="config.wps_share_id" type="text" maxlength="2048" placeholder="XGzJNOvU 或快查页面链接" /><small>填写 WPS 快查表单的 shareId 或页面链接，按上方链接中的渠道代码查询拉新人数。留空时无法同步。</small></label>
+            <label class="switch-row wide"><input v-model="config.acquisition_auto_sync" type="checkbox" /><span>自动同步拉新数据</span></label>
+            <label>拉新同步间隔（分钟）<input v-model.number="config.acquisition_sync_minutes" type="number" min="5" max="10080" step="1" required /><small>默认 360 分钟，支持 5–10080 分钟。保存配置后约一分钟内生效，无需打开统计页。</small></label>
           </div>
         </section>
 

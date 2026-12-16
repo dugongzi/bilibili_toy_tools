@@ -76,7 +76,7 @@ onBeforeUnmount(() => {generation++})
 </script>
 
 <template>
-  <section class="records-panel" aria-labelledby="records-heading">
+  <section class="records-panel panel" aria-labelledby="records-heading">
     <header class="record-heading">
       <div><h2 id="records-heading">领取记录</h2><p>查看具体时间和对应视频，展开详情可核对事件与领取 ID。</p></div>
       <button :disabled="busy || !page?.items.length" @click="exportPage">导出本页 CSV</button>
@@ -122,4 +122,15 @@ onBeforeUnmount(() => {generation++})
 .result-summary {padding:14px 24px; font-size:12px; color:#64758a;} .records-table-wrap {overflow:auto;} table {width:100%; border-collapse:collapse; text-align:left;} th {font-size:12px; font-weight:500; color:#66758a; background:#f7f9fc;} th,td {padding:16px 20px; border-bottom:1px solid #edf1f5; vertical-align:top;} tbody tr:hover {background:#fbfdff;} td strong,td small {display:block;} td small {margin-top:6px; color:#728196; font-size:11px;} .time-cell {min-width:128px; font-size:12px; color:#728196; white-space:nowrap;} time strong {color:#344257; font-weight:500; margin-top:5px; font-size:13px;} .video-cell {width:38%; min-width:180px; max-width:440px;} .video-cell strong {font-weight:550; line-height:1.6; overflow-wrap:anywhere;} .task-cell {max-width:220px; line-height:1.6; overflow-wrap:anywhere;} .event-badge {display:inline-block; font-size:12px; background:#eef3f8; color:#50657e; padding:5px 8px; border-radius:5px; white-space:nowrap;} .event-badge.success {background:#e7f5ef; color:#24724e;} .event-badge.failed {background:#fff1ed; color:#ad4e38;}
 summary {cursor:pointer; color:#087f97; white-space:nowrap;} .row-details dl {width:235px; display:grid; gap:6px; font-size:11px; margin:12px 0 0;} dt {color:#7a899a;} dd {margin:0 0 5px; overflow-wrap:anywhere; line-height:1.5;} .record-footer {padding:18px 24px;} .record-footer small {color:#718096;} .record-footer nav {font-size:12px;} .record-notes {padding:16px 24px; border-top:1px solid #edf1f5; font-size:12px;} .record-notes summary {color:#66758a;} .record-notes p {margin-top:10px;} .record-empty {text-align:center; padding:65px 20px; color:#718096;} .record-empty h3 {color:#344257;} .record-empty button {margin-top:16px;} .record-error {margin:12px 24px; color:#ad4e38;}
 @media(max-width:700px) {.record-heading,.record-filters,.record-footer {padding:18px;} .advanced-fields {grid-template-columns:1fr;} .filter-line label {flex:1; min-width:180px;} .filter-actions {margin:8px 0 0; width:100%; justify-content:flex-start;} .result-summary {padding:14px 18px;} th,td {padding:14px;} .record-footer nav {width:100%; justify-content:space-between;} .video-cell {min-width:180px;} .record-notes {padding:16px 18px;} }
+.records-panel {border:var(--outline); border-radius:9px; box-shadow:var(--lift); color:var(--ink);}
+.records-panel button,.records-panel input,.records-panel select {border:var(--outline); border-radius:5px; color:var(--ink);}
+.records-panel button {font-weight:700; box-shadow:2px 2px var(--ink);}
+.records-panel button:hover:enabled {background:#d9f5ff;}
+.records-panel .primary {background:var(--yellow); color:var(--ink);}
+.record-heading h2 {color:var(--ink); font-weight:800;}
+.record-filters {background:#edf6fa; border-block:var(--outline);}
+.event-badge {border:1px solid var(--ink); font-weight:700;}
+.event-badge.success {background:#d9f9e9; color:#20583c;}
+.event-badge.failed {background:#ffe3d9; color:#8a3825;}
+.record-notes {background:#f7fafb; border-top:var(--outline);}
 </style>

@@ -8,6 +8,15 @@ import { eventTimestamp } from './growth.ts'
 import { analyticsCsv } from './analytics-export.ts'
 import {distributionChart, horizontalChart, timeChart, usageChart} from './analytics-charts.ts'
 
+test('acquisition shows daily and channel charts with direct sync and no JSON upload', () => {
+  const view = readFileSync(fileURLToPath(new URL('../components/AcquisitionPanel.vue', import.meta.url)), 'utf8')
+  assert.ok(view.includes(':option="dailyOption"'))
+  assert.ok(view.includes(':option="channelOption"'))
+  assert.ok(view.includes('@click="syncWps"'))
+  assert.ok(!view.includes('type="file"'))
+  assert.ok(!view.includes('JSON.parse'))
+})
+
 test('received download and copy counts remain visible when claim linkage is missing', () => {
   const data = {totals: {download_click: {count: 1, visitors: 1}, prompt_copy: {count: 1, visitors: 1}, skill_read: {count: 1, visitors: 1}},
     claim_cohort: {claims: 1, stages: {download_click: 0, prompt_copy: 0, skill_read: 1}}}
@@ -66,7 +75,10 @@ test('event timestamps use Beijing time with milliseconds across date boundaries
 
 test('analytics shows all chart topics together without tab or topic switching', () => {
   const view = readFileSync(fileURLToPath(new URL('../views/AnalyticsView.vue', import.meta.url)), 'utf8')
-  assert.ok(view.includes('class="overview-grid"'))
+  assert.match(view, /class="overview-grid(?:\s[^"]*)?"/)
+  for (const heading of ['领取概况', '渠道与领取构成', '效果与行为分析']) {
+    assert.ok(view.includes(`<h2>${heading}</h2>`), heading)
+  }
   assert.ok(view.includes('class="dashboard-numbers"'))
   assert.ok(!view.includes('activeTab'))
   assert.ok(!view.includes('detailGroup'))
