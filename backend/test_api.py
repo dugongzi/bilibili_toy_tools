@@ -72,6 +72,65 @@ class DatabaseApiTests(unittest.IsolatedAsyncioTestCase):
         with psycopg.connect(**cls.connection_args, autocommit=True) as connection:
             connection.execute(sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(cls.database)))
 
+    async def test_standalone_skills_lifecycle(self):
+        from app.models import StandaloneSkill
+        trace, span = '1' * 32, '2' * 16
+        headers = {'traceparent': f'00-{trace}-{span}-01', 'b3': f'{trace}-{span}'}
+        payload = {'name': 'Office helper', 'description': 'Independent', 'instruction': 'private-office-content', 'duration_seconds': None}
+        with patch.object(settings, 'skill_public_origin', 'http://test'), patch.object(settings, 'skill_signing_secret', 's' * 32):
+            for invalid in (0, -1, 59, True, 1.5):
+                response = await self.client.post('/api/work/skills', json={**payload, 'duration_seconds': invalid})
+                self.assertEqual(response.status_code, 422, response.text)
+            result = await self.client.post('/api/work/skills', json=payload)
+            self.assertEqual(result.status_code, 200, result.text)
+            skill = result.json()
+            self.assertIsNone(skill['expires_at'])
+            self.assertEqual(skill['read_count'], 0)
+            self.assertIsNone(skill['last_read_at'])
+            url, skill_id = skill['url'], skill['id']
+            self.assertIn(skill, (await self.client.get('/api/work/skills')).json())
+            self.assertEqual((await self.admin_client.get('/api/work/skills')).json(), [])
+            self.assertEqual((await self.admin_client.delete('/api/work/skills/' + skill_id)).status_code, 404)
+            self.assertEqual((await self.admin_client.post('/api/work/skills/' + skill_id + '/link')).status_code, 404)
+            result = await self.client.get(url)
+            self.assertEqual(result.status_code, 200)
+            self.assertNotIn(payload['instruction'], result.text)
+            result = await self.client.get(url, headers={**headers, 'accept': 'text/html', 'sec-fetch-mode': 'navigate'})
+            self.assertNotIn(payload['instruction'], result.text)
+            self.assertIn('text/html', result.headers['content-type'])
+            self.assertEqual((await self.client.get('/api/work/skills')).json()[0]['read_count'], 0)
+            self.assertIn(payload['instruction'], (await self.client.get(url, headers=headers)).text)
+            self.assertEqual((await self.client.head(url, headers=headers)).content, b'')
+            self.assertEqual((await self.client.head(url)).content, b'')
+            self.assertEqual((await self.client.get('/api/work/skills')).json()[0]['url'], url)
+            stats = (await self.client.get('/api/work/skills')).json()[0]
+            self.assertEqual(stats['read_count'], 1)
+            self.assertIsNotNone(stats['last_read_at'])
+            rotated = (await self.client.post('/api/work/skills/' + skill_id + '/link')).json()
+            self.assertNotEqual(rotated['url'], url)
+            self.assertEqual(rotated['read_count'], 1)
+            self.assertEqual((await self.client.get(url, headers=headers)).status_code, 404)
+            self.assertIn(payload['instruction'], (await self.client.get(rotated['url'], headers=headers)).text)
+            async with self.factory() as db:
+                owner = await db.get(User, self.user.id)
+                owner.enabled = False
+                await db.commit()
+            self.assertEqual((await self.client.get(rotated['url'], headers=headers)).status_code, 404)
+            async with self.factory() as db:
+                owner = await db.get(User, self.user.id)
+                owner.enabled = True
+                row = await db.get(StandaloneSkill, UUID(skill_id))
+                row.expires_at = 1
+                await db.commit()
+            self.assertEqual((await self.client.get(rotated['url'], headers=headers)).status_code, 404)
+            self.assertTrue((await self.client.get('/api/work/skills')).json()[0]['expired'])
+            self.assertEqual((await self.client.get('/api/work/skills')).json()[0]['read_count'], 2)
+            self.assertEqual((await self.client.delete('/api/work/skills/' + skill_id)).status_code, 200)
+            self.assertEqual((await self.client.get(rotated['url'], headers=headers)).status_code, 404)
+            timed = await self.client.post('/api/work/skills', json={**payload, 'duration_seconds': 120})
+            self.assertEqual(timed.status_code, 200, timed.text)
+            self.assertGreater(timed.json()['expires_at'], int(datetime.now().timestamp()))
+
     async def test_migration_backfills_existing_data(self):
         cls = type(self)
         database = f'btt_backfill_{uuid4().hex}'

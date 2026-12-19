@@ -259,6 +259,18 @@ class SkillLink(Base):
     analytics_context: Mapped[dict] = mapped_column(JSON, default=dict, server_default='{}', nullable=False)
 
 
+class StandaloneSkill(Identity, Base):
+    __tablename__ = 'standalone_skills'
+    owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    token: Mapped[str] = mapped_column(String(43), unique=True)
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(String(2000), default='')
+    instruction: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    read_count: Mapped[int] = mapped_column(BigInteger, default=0, server_default='0')
+    last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ResourceEntry(Base):
     __tablename__ = 'resource_entries'
     __table_args__ = (UniqueConstraint('video_id'),)

@@ -24,7 +24,7 @@ from app.auth import Actor, Admin, COOKIE, DB, check_password, current_user, has
 from app.config import settings
 from app.models import AutoSyncConfig, AutoSyncCycle, AutoSyncRun, AutoSyncTask, ManualSyncTask, ProxyConfig, ProxyEndpoint, ProxySubscription
 from app.models import MatrixGroup
-from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, QwenConfig, Session, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
+from app.models import BenchmarkCategory, BenchmarkCreator, BenchmarkVideo, BenchmarkVideoCategory, QwenConfig, Session, StandaloneSkill, TaskLink, User, VideoTask, WorkCreator, WorkCreatorCategory, WorkVideo, WorkVideoCategory, utcnow
 from app.schemas import MatrixCreate, MatrixMembers
 from app.schemas import CreatorRefresh
 from app.schemas import RuntimeLogConfigInput, DebugClaim, PublicClaim, DownloadClick, BenchmarkVideoBatchImport, CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
@@ -35,6 +35,94 @@ router = APIRouter()
 Space = Literal['work', 'benchmark']
 Page = Annotated[int, Query(ge=1)]
 Size = Annotated[int, Query(ge=1, le=100)]
+
+class StandaloneSkillInput(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default='', max_length=2000)
+    instruction: str = Field(min_length=1, max_length=20000)
+    duration_seconds: int | None = Field(default=None, ge=60, le=3153600000, strict=True)
+
+
+def standalone_output(row):
+    return {'id': str(row.id), 'name': row.name, 'description': row.description,
+            'read_count': row.read_count, 'last_read_at': row.last_read_at,
+            'expires_at': row.expires_at,
+            'expired': row.expires_at is not None and row.expires_at <= int(datetime.now().timestamp()),
+            'url': f'{settings.skill_public_origin}/s/standalone/{row.token}'}
+
+
+@router.get('/api/work/skills')
+async def list_standalone_skills(actor: Actor, db: DB):
+    rows = (await db.scalars(select(StandaloneSkill).where(StandaloneSkill.owner_id == actor.id)
+                            .order_by(StandaloneSkill.created_at.desc()))).all()
+    return [standalone_output(row) for row in rows]
+
+
+@router.post('/api/work/skills')
+async def create_standalone_skill(payload: StandaloneSkillInput, actor: Actor, db: DB):
+    skill_service.require_configuration()
+    expires = int(datetime.now().timestamp()) + payload.duration_seconds if payload.duration_seconds else None
+    row = StandaloneSkill(owner_id=actor.id, token=secrets.token_urlsafe(32), name=payload.name,
+                          description=payload.description, instruction=payload.instruction, expires_at=expires)
+    db.add(row)
+    await db.commit()
+    return standalone_output(row)
+
+
+async def owned_standalone(skill_id, actor, db):
+    row = await db.scalar(select(StandaloneSkill).where(StandaloneSkill.id == skill_id,
+                                                       StandaloneSkill.owner_id == actor.id))
+    if row is None:
+        raise HTTPException(404, 'Skill link not found')
+    return row
+
+
+@router.delete('/api/work/skills/{skill_id}')
+async def delete_standalone_skill(skill_id: UUID, actor: Actor, db: DB):
+    row = await owned_standalone(skill_id, actor, db)
+    await db.delete(row)
+    await db.commit()
+    return {'ok': True}
+
+
+@router.post('/api/work/skills/{skill_id}/link')
+async def rotate_standalone_skill_link(skill_id: UUID, actor: Actor, db: DB):
+    skill_service.require_configuration()
+    row = await owned_standalone(skill_id, actor, db)
+    row.token = secrets.token_urlsafe(32)
+    await db.commit()
+    return standalone_output(row)
+
+
+@router.api_route('/s/standalone/{token}', methods=['GET', 'HEAD'], include_in_schema=False)
+async def read_standalone_skill(token: str, request: Request, db: DB):
+    import re
+    from types import SimpleNamespace
+    headers = skill_service.RESPONSE_HEADERS
+    row = None
+    if re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+        row = await db.scalar(select(StandaloneSkill).join(User, User.id == StandaloneSkill.owner_id)
+                              .where(StandaloneSkill.token == token, User.enabled.is_(True)))
+    if row is None or (row.expires_at is not None and row.expires_at <= int(datetime.now().timestamp())):
+        request.state.skill_failure = 'standalone_missing_or_expired'
+        return PlainTextResponse('404 Not Found', status_code=404, headers=headers)
+    if not skill_service.matches_client_headers(request.headers):
+        request.state.skill_failure = 'client_headers_unrecognized'
+        config, _ = await read_qwen_config(db, row.owner_id)
+        html = ('text/html' in request.headers.get('accept', '').lower()
+                or request.headers.get('sec-fetch-mode', '').lower() == 'navigate'
+                or request.headers.get('sec-fetch-dest', '').lower() == 'document')
+        content = '' if request.method == 'HEAD' else skill_service.render_client_guidance(config, html=html)
+        return HTMLResponse(content, headers=headers) if html else PlainTextResponse(content, media_type='text/markdown', headers=headers)
+    task = SimpleNamespace(instruction=row.instruction, skill_name=row.name,
+                           skill_description=row.description, description='', links=[])
+    content = '' if request.method == 'HEAD' else skill_service.render_markdown(task, '')
+    if request.method == 'GET':
+        await db.execute(update(StandaloneSkill).where(StandaloneSkill.id == row.id)
+                         .values(read_count=StandaloneSkill.read_count + 1, last_read_at=utcnow()))
+        await db.commit()
+    return PlainTextResponse(content, media_type='text/markdown', headers=headers)
 
 
 class AutoSyncPayload(BaseModel):
