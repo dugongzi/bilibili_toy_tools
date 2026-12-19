@@ -298,7 +298,8 @@ async function openRecommended(placement: Placement, resource: Resource, exclude
     if (target.protocol !== 'https:' && !(target.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname))) return
     if (target.searchParams.get('entry') !== resource.entry) return
     if (metadata) await track('recommendation_click', resource.id, metadata)
-    window.location.assign(target.href)
+    if (target.origin === window.location.origin) window.location.assign(target.href)
+    else await copyLink(target.href)
     return
   }
   openModal(resource)
@@ -750,6 +751,49 @@ function safeLink(value: string) {
   }
 }
 
+async function copyLink(value: string) {
+  const url = safeLink(value)
+  if (!url) {
+    showToast('链接无效，无法复制。')
+    return false
+  }
+  let copied = false
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url)
+      copied = true
+    }
+  } catch { /* 使用兼容复制方式 */ }
+  if (!copied) {
+    const field = document.createElement('textarea')
+    const focused = document.activeElement as HTMLElement | null
+    field.value = url
+    field.setAttribute('readonly', '')
+    field.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0'
+    ;(dialog.value || document.body).appendChild(field)
+    try {
+      field.focus()
+      field.select()
+      copied = document.execCommand('copy')
+    } catch { copied = false }
+    finally {
+      field.remove()
+      focused?.focus()
+    }
+  }
+  showToast(copied ? '链接已复制，请粘贴到浏览器中打开。' : '复制失败，请检查剪贴板权限后重试。')
+  return copied
+}
+
+async function copyPromoLink(value: string) {
+  if (await copyLink(value)) trackDownload()
+}
+
+async function copyResourceLink(value: string, task: Task) {
+  const resource = selected.value
+  if (await copyLink(value) && resource) track('download_click', resource.id, {task_id: task.id})
+}
+
 function taskDetails(task: Task) {
   return unlocked.value[task.id] || (Object.prototype.hasOwnProperty.call(task, 'instruction') ? task : undefined)
 }
@@ -810,10 +854,13 @@ async function downloadAndUnlock(task: Task) {
     claimStatus.value = '安装包下载地址尚未配置或无效，暂不能获取提示词。';
     return
   }
-  window.open(url, '_blank', 'noopener,noreferrer')
-  track('download_click', selected.value.id, {task_id: task.id})
   const version = modalVersion
   downloading.value = task.id
+  if (!await copyLink(url) || version !== modalVersion) {
+    if (version === modalVersion) downloading.value = null
+    return
+  }
+  track('download_click', selected.value.id, {task_id: task.id})
   claimStatus.value = ''
   try {
     const result = localPreview
@@ -821,7 +868,7 @@ async function downloadAndUnlock(task: Task) {
         : await previewRequest<Task>(`/api/public/videos/${encodeURIComponent(selected.value!.id)}/tasks/${encodeURIComponent(task.id)}/download-click?os=${os}`, {claim_token: claim.value.claim_token})
     if (version === modalVersion) {
       unlocked.value = {...unlocked.value, [task.id]: result}
-      await copyTaskGuide(task, true)
+      showToast('下载地址已复制，请粘贴到浏览器中打开。提示词已领取，请点击「点击复制」。')
     }
   } catch (error) {
     if (version === modalVersion) claimStatus.value = error instanceof Error ? error.message : '提示词获取失败，请重试。'
@@ -1033,17 +1080,15 @@ onBeforeUnmount(() => {
         <div class="pp-right"><span class="pp-tag">{{ promo.banner_tag }}</span>
           <h3 class="pp-title">{{ promo.banner_title }}</h3>
           <p class="pp-desc">{{ promo.banner_desc }}</p>
-          <div class="pp-acts"><a v-if="safeLink(promo.download_url)" class="pp-btn"
-                                  :href="safeLink(promo.download_url)" target="_blank" rel="noopener noreferrer"
-                                  @click="trackDownload">
+          <div class="pp-acts"><button v-if="safeLink(promo.download_url)" class="pp-btn" type="button"
+                                  @click="copyPromoLink(promo.download_url)">
             <svg class="icon">
               <use href="#i-download"/>
             </svg>
-            {{ promo.banner_btn }}</a>
+            复制 Windows 下载地址</button>
             <button v-else class="pp-btn" type="button" disabled>Windows 下载暂不可用</button>
-            <a v-if="safeLink(promo.download_url_macos || '')" class="pp-btn"
-               :href="safeLink(promo.download_url_macos || '')" target="_blank" rel="noopener noreferrer"
-               @click="trackDownload">macOS 下载</a>
+            <button v-if="safeLink(promo.download_url_macos || '')" class="pp-btn" type="button"
+               @click="copyPromoLink(promo.download_url_macos || '')">复制 macOS 下载地址</button>
           </div>
         </div>
       </div>
@@ -1055,9 +1100,8 @@ onBeforeUnmount(() => {
           <div class="pm-title">{{ promo.banner_title }}</div>
           <div class="pm-sub">{{ promo.banner_desc }}</div>
         </div>
-        <div class="pm-acts"><a v-if="safeLink(promo.h5_url) || safeLink(promo.download_url)" class="pm-btn"
-                                :href="safeLink(promo.h5_url) || safeLink(promo.download_url)" target="_blank"
-                                rel="noopener noreferrer" @click="trackDownload">{{ promo.banner_btn }}</a>
+        <div class="pm-acts"><button v-if="safeLink(promo.h5_url) || safeLink(promo.download_url)" class="pm-btn" type="button"
+                                @click="copyPromoLink(safeLink(promo.h5_url) || promo.download_url)">复制链接</button>
           <button v-else class="pm-btn" type="button" disabled>暂不可用</button>
         </div>
       </div>
@@ -1254,11 +1298,9 @@ onBeforeUnmount(() => {
                 <p class="task-intro">{{ task.description }}</p>
                 <div class="pan-links">
                   <ul>
-                    <li v-for="link in task.links" :key="link.id"><a v-if="safeLink(link.url)"
+                    <li v-for="link in task.links" :key="link.id"><button v-if="safeLink(link.url)" type="button"
                                                                      class="button primary download-address-button"
-                                                                     :href="safeLink(link.url)" target="_blank"
-                                                                     rel="noopener noreferrer"
-                                                                     @click="track('download_click', selected.id, {task_id: task.id})">打开下载地址</a><span
+                                                                     @click="copyResourceLink(link.url, task)">复制下载地址</button><span
                         v-else>链接无效</span>
                       <div v-if="link.code" class="extraction-code"><span
                           class="extraction-code-label">提取码</span><strong class="extraction-code-value">{{
@@ -1288,7 +1330,7 @@ onBeforeUnmount(() => {
                   <p v-if="!claimDownloadUrl">所选系统的安装包下载地址尚未配置或无效，暂不能获取提示词。</p>
                   <button class="button" :disabled="!claimDownloadUrl || downloading !== null"
                           @click="downloadAndUnlock(task)">{{
-                      downloading === task.id ? '正在获取并复制提示词…' : '下载并自动复制提示词'
+                      downloading === task.id ? '正在复制地址并领取提示词…' : '复制下载地址并领取提示词'
                     }}
                   </button>
                 </div>
