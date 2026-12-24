@@ -318,12 +318,14 @@ class TaskUpdate(TaskInput):
 
 
 class DebugClaim(Input):
+    unlock_token: str = Field(default='', max_length=512, repr=False)
     visitor_id: UUID | None = None
     event_id: UUID | None = None
     device: Literal['pc', 'mobile'] = 'pc'
 
 
 class PublicClaim(Input):
+    unlock_token: str = Field(default='', max_length=512, repr=False)
     channel: str | None = Field(default=None, max_length=64, pattern=r'^[A-Za-z0-9_.-]{1,64}$')
     recommendation_token: str | None = Field(default=None, max_length=4096)
     scheme_id: UUID | None = None

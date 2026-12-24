@@ -11,7 +11,21 @@ from app.services import bili_service, runtime_logs
 class GrowthTests(unittest.IsolatedAsyncioTestCase):
     setUpClass = classmethod(test_api.DatabaseApiTests.setUpClass.__func__)
     tearDownClass = classmethod(test_api.DatabaseApiTests.tearDownClass.__func__)
-    asyncSetUp = test_api.DatabaseApiTests.asyncSetUp
+    async def asyncSetUp(self):
+        from cryptography.fernet import Fernet
+        from app.services import resource_phrase_service as phrases
+        await test_api.DatabaseApiTests.asyncSetUp(self)
+        self.enterContext(patch.object(phrases.settings, 'resource_link_key', Fernet.generate_key().decode()))
+        # Analytics fixtures start after successful phrase verification.
+        post = self.client.post
+
+        async def post_with_unlock(path, **kwargs):
+            if str(path).endswith('/claim') and 'json' in kwargs:
+                kwargs['json'] = {**kwargs['json'], 'unlock_token': phrases.issue_unlock(path.split('/')[-2])}
+            return await post(path, **kwargs)
+
+        self.client.post = post_with_unlock
+
     asyncTearDown = test_api.DatabaseApiTests.asyncTearDown
     create_creator = test_api.DatabaseApiTests.create_creator
     create_video = test_api.DatabaseApiTests.create_video

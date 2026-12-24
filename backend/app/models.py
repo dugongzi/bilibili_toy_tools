@@ -278,6 +278,13 @@ class ResourceEntry(Base):
     video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_videos.id', ondelete='CASCADE'), index=True)
 
 
+class ResourcePhrase(Base):
+    __tablename__ = 'resource_phrases'
+    code: Mapped[str] = mapped_column(String(24), primary_key=True)
+    video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_videos.id', ondelete='CASCADE'), unique=True)
+    encrypted_url: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class TaskLink(Base):
     __tablename__ = 'task_links'
     __table_args__ = (CheckConstraint('position >= 0'),)

@@ -71,7 +71,9 @@ class HTTPLogMiddleware:
         request = Request(scope)
         started_at = perf_counter()
         skill_request = scope['path'].startswith('/s/')
-        sensitive_request = scope['path'].startswith('/api/system/proxies')
+        sensitive_request = (scope['path'].startswith('/api/system/proxies')
+                             or scope['path'].startswith('/api/public/resource-phrases')
+                             or scope['path'].endswith(('/resource-phrase', '/claim')))
         detailed = False if skill_request or sensitive_request else await run_in_threadpool(runtime_logs.details_enabled)
         detail_token = runtime_logs.detailed_logging.set(detailed)
         transaction = runtime_logs.http_transaction(

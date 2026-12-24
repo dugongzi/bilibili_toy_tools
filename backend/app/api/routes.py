@@ -29,7 +29,7 @@ from app.schemas import MatrixCreate, MatrixMembers
 from app.schemas import CreatorRefresh
 from app.schemas import RuntimeLogConfigInput, DebugClaim, PublicClaim, DownloadClick, BenchmarkVideoBatchImport, CategoryInput, CategoryUpdate, CreatorImport, CreatorInput, CreatorUpdate, Login, QwenConfigInput, QwenConfigUpdate, TaskCollection, TaskInput, TaskUpdate, UserInput, UserUpdate, VideoImport, VideoInput, VideoLinkImport, VideoUpdate
 from app.services.public_images import thumbnail
-from app.services import bili_service, skill_service, resource_entry_service, runtime_logs, growth_service
+from app.services import bili_service, skill_service, resource_entry_service, resource_phrase_service, runtime_logs, growth_service
 
 router = APIRouter()
 Space = Literal['work', 'benchmark']
@@ -1056,6 +1056,53 @@ async def create_resource_link(video_id: UUID, actor: Actor, db: DB):
     return {'url': resource_entry_service.entry_url(toy_url, code)}
 
 
+@router.post('/api/work/videos/{video_id}/resource-phrase')
+async def create_resource_phrase(video_id: UUID, actor: Actor, db: DB):
+    video = await lookup(db, WorkVideo, video_id, actor, lock=True)
+    toy_url = await db.scalar(select(WorkCreator.toy_url).where(
+        WorkCreator.id == video.creator_id, WorkCreator.user_id == actor.id))
+    if not toy_url:
+        raise HTTPException(422, '请先在账号管理中编辑该 UP 主，填写 Toy 入口地址')
+    code = await resource_entry_service.create_entry(video, db)
+    text = await resource_phrase_service.create_phrase(
+        video, resource_entry_service.entry_url(toy_url, code), db)
+    await db.commit()
+    return JSONResponse({'text': text}, headers={'Cache-Control': 'no-store'})
+
+
+class ResourcePhraseInput(BaseModel):
+    video_id: UUID | None = None
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    text: str = Field(min_length=1, max_length=4096)
+
+
+@router.post('/api/public/resource-phrases/resolve')
+async def resolve_resource_phrase(payload: ResourcePhraseInput, db: DB):
+    from app.models import ResourceEntry, ResourcePhrase
+
+    code = resource_phrase_service.extract_code(payload.text)
+    row = await db.scalar(select(ResourcePhrase).where(ResourcePhrase.code == code))
+    if row is None:
+        raise HTTPException(404, '资源口令无效或已失效，请重新获取')
+    if payload.video_id and row.video_id != payload.video_id:
+        raise HTTPException(409, '口令与当前视频不匹配')
+    video = await db.get(WorkVideo, row.video_id)
+    creator = await db.get(WorkCreator, video.creator_id) if video else None
+    owner = await db.get(User, video.user_id) if video else None
+    if (video is None or creator is None or creator.user_id != video.user_id
+            or owner is None or not owner.enabled or not creator.toy_url):
+        raise HTTPException(404, '资源口令对应的视频或作者已失效')
+    entry = await db.scalar(select(ResourceEntry.code).where(ResourceEntry.video_id == video.id))
+    if entry is None:
+        raise HTTPException(404, '资源口令对应的入口已失效')
+    url = resource_phrase_service.reveal(row)
+    if url != resource_entry_service.entry_url(creator.toy_url, entry):
+        raise HTTPException(404, '作者入口已更新，请联系作者重新生成口令')
+    return JSONResponse({'title': video.title, 'url': url, 'entry': entry,
+                         'video_id': str(video.id), 'unlock_token': resource_phrase_service.issue_unlock(video.id)}, headers={
+        'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow'})
+
+
 @router.get('/api/public/entry')
 async def public_entry(request: Request, db: DB, entry: Annotated[str, Query(min_length=16, max_length=16)],
                        page: Page = 1, page_size: Size = 6,
@@ -1594,6 +1641,7 @@ async def read_skill(token: str, request: Request, db: DB):
 async def preview_claim(video_id: UUID, request: Request, actor: Actor, db: DB, payload: DebugClaim = DebugClaim()):
     require_local_preview(request)
     video = await lookup(db, WorkVideo, video_id, actor)
+    resource_phrase_service.require_unlock(video_id, payload.unlock_token)
     from uuid import uuid5, NAMESPACE_URL
     if payload.event_id:
         await import_lock(db, f'claim-event:{payload.event_id}')
@@ -1650,6 +1698,7 @@ async def public_claim(video_id: UUID, payload: PublicClaim, db: DB):
     creator = await db.get(WorkCreator, video.creator_id)
     if creator is None or creator.uid != payload.uid or video.bvid != payload.bvid:
         raise HTTPException(409, '领取的视频与作者不匹配')
+    resource_phrase_service.require_unlock(video_id, payload.unlock_token)
     # SDK 检查由客户端上报，服务端没有独立验证 B 站用户互动的凭据。
     payload.event_id = payload.event_id or uuid4()
     triple_count, identity_available = await growth_service.record_claim(db, video, payload)

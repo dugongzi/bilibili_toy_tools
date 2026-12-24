@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     skill_public_origin: str = ''
     skill_signing_secret: str = Field(default='', repr=False)
     analytics_secret: str = Field(default='', repr=False)
+    resource_link_key: str = Field(default='', repr=False)
     skill_link_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     @field_validator('skill_public_origin')
     @classmethod

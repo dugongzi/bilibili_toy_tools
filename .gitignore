@@ -38,6 +38,7 @@ pnpm-debug.log*
 logs/
 runtime-*.jsonl
 .runtime.lock
+resource-links.key
 *.log
 *.sqlite3
 *.db

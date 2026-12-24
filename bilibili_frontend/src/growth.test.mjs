@@ -58,10 +58,27 @@ test('榜单默认收起，头部按钮打开独立弹窗并保留筛选与关�
   assert.doesNotMatch(mounted, /loadRanking/)
   const ranked = app.slice(app.indexOf('async function openRanked'), app.indexOf('const recommendationBatches'))
   const events = []
-  const run = new Function('resources', 'closeRanking', 'openModal', `${ranked.replace('item: RankingItem', 'item').replace(' as PublicData', '')}\nreturn openRanked`)
+  const run = new Function('resources', 'closeRanking', 'openModal', `const entryId = 'test-entry';\n${ranked.replace('item: RankingItem', 'item').replace(' as PublicData', '')}\nreturn openRanked`)
   const resource = {id: 'a'}
   await run({value: [resource]}, () => events.push('close'), item => events.push(item))({video_id: 'a'})
   assert.deepEqual(events, ['close', resource])
+})
+
+test('切换口令后，旧榜单请求不会打开上一位作者的资源', async () => {
+  const ranked = app.slice(app.indexOf('async function openRanked'), app.indexOf('const recommendationBatches'))
+    .replace('item: RankingItem', 'item').replace(' as PublicData', '')
+  const events = []
+  let finish
+  const run = new Function('resources', 'closeRanking', 'openModal', 'apiFetch',
+    `let entryId = 'old-entry'; ${ranked}; return {openRanked, setEntry: value => {entryId = value}}`)(
+      {value: []}, () => events.push('close'), item => events.push(item),
+      () => new Promise(resolve => {finish = resolve}),
+    )
+  const pending = run.openRanked({video_id: 'old-video'})
+  run.setEntry('new-entry')
+  finish({ok: true, json: async () => ({source_video: {id: 'old-video'}})})
+  await pending
+  assert.deepEqual(events, [])
 })
 
 test('资源页无推荐，领取成功后才请求、展示和曝光推荐', async () => {

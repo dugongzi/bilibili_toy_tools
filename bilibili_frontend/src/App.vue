@@ -15,6 +15,7 @@ import {apiFetch} from './api'
 import {createAnalyticsQueue} from './analytics-queue.mjs'
 import {formatDateTime} from './date-time.mjs'
 import ToastNotice from './components/ToastNotice.vue'
+import ResourcePhraseDecoder from './components/ResourcePhraseDecoder.vue'
 
 type Resource = {
   id: string;
@@ -110,7 +111,7 @@ type RecommendationClick = {
   recommendation_click_id: string
 }
 type RankingItem = { video_id: string; title: string; claims: number }
-const entryId = new URLSearchParams(window.location.search).get('entry') || ''
+let entryId = new URLSearchParams(window.location.search).get('entry') || ''
 const channelValue = new URLSearchParams(window.location.search).get('utm_source') || ''
 const analyticsChannel = /^[A-Za-z0-9_.-]{1,64}$/.test(channelValue) ? channelValue : undefined
 let anonymousVisitor = ''
@@ -166,6 +167,23 @@ function track(event: string, videoId: string, recommendation?: {
 }
 
 const rankingOpen = ref(false)
+const phraseOpen = ref(false)
+const unlockToken = ref('')
+let unlockTimer: ReturnType<typeof setTimeout> | undefined
+
+function resetUnlock() {
+  clearTimeout(unlockTimer)
+  unlockToken.value = ''
+}
+
+function acceptUnlock(token: string) {
+  resetUnlock()
+  unlockToken.value = token
+  unlockTimer = setTimeout(() => {
+    resetUnlock()
+    if (!claim.value) showToast('口令验证已过期，请重新输入。')
+  }, 900000)
+}
 const rankingDialog = ref<HTMLElement | null>(null)
 let rankingPreviousFocus: HTMLElement | null = null
 
@@ -206,14 +224,16 @@ watch(rankingDays, () => {
 })
 
 async function openRanked(item: RankingItem) {
+  const sourceEntry = entryId
   let resource = resources.value.find(resource => resource.id === item.video_id)
   if (!resource) {
     try {
       const response = await apiFetch(`/api/public/entry?${new URLSearchParams({entry: entryId, video_id: item.video_id})}`, {signal: AbortSignal.timeout(15000)})
       if (!response.ok) throw new Error()
       resource = ((await response.json()) as PublicData).source_video || undefined
-    } catch { rankingStatus.value = '该资源暂时无法打开，请重试。'; return }
+    } catch { if (sourceEntry === entryId) rankingStatus.value = '该资源暂时无法打开，请重试。'; return }
   }
+  if (sourceEntry !== entryId) return
   if (resource) {
     closeRanking()
     openModal(resource)
@@ -273,24 +293,28 @@ async function loadRecommendations(placement: Placement, exclude = '', refresh =
   if (recommendationLoading.value[key] || (!refresh && recommendationBatches.value[key] && !recommendationExpired(recommendationBatches.value[key]))) return
   recommendationLoading.value[key] = true
   recommendationErrors.value[key] = ''
+  const sourceEntry = entryId
   try {
     const query = new URLSearchParams({placement})
     if (exclude) query.set('exclude_video_id', exclude)
     const response = await apiFetch(`/api/public/entry/${encodeURIComponent(entryId)}/recommendations?${query}`, {signal: AbortSignal.timeout(15000)})
     if (!response.ok) throw new Error()
-    recommendationBatches.value[key] = await response.json() as RecommendationBatch
+    const data = await response.json() as RecommendationBatch
+    if (sourceEntry === entryId) recommendationBatches.value[key] = data
   } catch {
-    recommendationErrors.value[key] = '推荐暂不可用，请重试。'
+    if (sourceEntry === entryId) recommendationErrors.value[key] = '推荐暂不可用，请重试。'
   } finally {
-    recommendationLoading.value[key] = false
+    if (sourceEntry === entryId) recommendationLoading.value[key] = false
   }
 }
 
 let recommendationClickContext: RecommendationClick | undefined
 
 async function openRecommended(placement: Placement, resource: Resource, exclude = '') {
+  const sourceEntry = entryId
   const key = recommendationKey(placement, exclude)
   if (recommendationExpired(recommendationBatches.value[key])) await loadRecommendations(placement, exclude)
+  if (sourceEntry !== entryId) return
   const metadata = recommendationMetadata(placement, resource, exclude)
   if (resource.entry && /^[A-Za-z0-9_-]{16}$/.test(resource.entry)) {
     if (!resource.toy_url) return
@@ -298,6 +322,7 @@ async function openRecommended(placement: Placement, resource: Resource, exclude
     if (target.protocol !== 'https:' && !(target.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname))) return
     if (target.searchParams.get('entry') !== resource.entry) return
     if (metadata) await track('recommendation_click', resource.id, metadata)
+    if (sourceEntry !== entryId) return
     if (target.origin === window.location.origin) window.location.assign(target.href)
     else await copyLink(target.href)
     return
@@ -399,7 +424,7 @@ async function* entryFrames(response: Response): AsyncGenerator<EntryFrame> {
   }
 }
 
-async function displayEntry(response: Response, version: number, initial: boolean) {
+async function displayEntry(response: Response, version: number, initial: boolean, openSource = true, verified?: {video_id: string; unlock_token: string}) {
   let tracked = false
   for await (const frame of entryFrames(response)) {
     if (version !== libraryRequest) return
@@ -413,7 +438,11 @@ async function displayEntry(response: Response, version: number, initial: boolea
       if (frame.source_video) {
         track('page_view', frame.source_video.id)
         tracked = true
-        openModal(frame.source_video)
+        if (openSource) openModal(frame.source_video)
+        else if (verified && phraseOpen.value && verified.video_id === frame.source_video.id) {
+          openModal(frame.source_video)
+          acceptUnlock(verified.unlock_token)
+        }
       }
       if (!localPreview) void ensureSdk().catch(() => {})
     } else if (frame.type === 'page') {
@@ -460,15 +489,49 @@ onMounted(async () => {
   const hasEntry = parameters.has('entry')
   const entry = parameters.get('entry') || ''
   if (!hasEntry) {
-    status.value = '缺少入口参数，请通过资源分享链接访问。';
+    status.value = '请通过资源分享入口访问，或点击“浏览资源”输入口令。';
+    phraseOpen.value = true
     return
   }
   if (!/^[A-Za-z0-9_-]{16}$/.test(entry)) {
     status.value = '资源链接无效，请重新获取。';
     return
   }
+  await loadInitialEntry(entry)
+})
+
+async function loadResolvedEntry(result: {entry: string; video_id: string; unlock_token: string}) {
+  if (selected.value) {
+    if (selected.value.id === result.video_id) acceptUnlock(result.unlock_token)
+    return
+  }
+  if (creator.value && resources.value.length) {
+    const match = resources.value.find(item => item.id === result.video_id)
+    if (match) { openModal(match); acceptUnlock(result.unlock_token); return }
+  }
+  entryId = result.entry
+  rankingOpen.value = false
+  ++rankingVersion
+  ranking.value = []
+  recommendationBatches.value = {}
+  recommendationLoading.value = {}
+  recommendationErrors.value = {}
+  search.value = ''
+  submittedSearch.value = ''
+  category.value = '全部资源'
+  currentPage.value = 1
+  resources.value = []
+  creator.value = null
+  promo.value = null
+  fromBvid.value = ''
+  status.value = '正在加载作者和资源…'
+  await loadInitialEntry(result.entry, false, result)
+}
+
+async function loadInitialEntry(entry: string, openSource = true, verified?: {video_id: string; unlock_token: string}) {
   const version = ++libraryRequest
   libraryLoading.value = true
+  libraryError.value = ''
   try {
     const response = await apiFetch(`/api/public/entry?entry=${encodeURIComponent(entry)}`, {
       headers: entryHeaders, signal: AbortSignal.timeout(15000),
@@ -490,7 +553,7 @@ onMounted(async () => {
       status.value = `加载失败（${response.status}），请稍后重试。`;
       return
     }
-    await displayEntry(response, version, true)
+    await displayEntry(response, version, true, openSource, verified)
   } catch {
     if (version !== libraryRequest) return
     if (creator.value) libraryError.value = '资源列表加载中断，请重试。'
@@ -498,7 +561,7 @@ onMounted(async () => {
   } finally {
     if (version === libraryRequest) libraryLoading.value = false
   }
-})
+}
 
 function formatDuration(value: number | string) {
   if (typeof value !== 'number') return value || ''
@@ -686,7 +749,7 @@ let claimProfile: ReturnType<typeof optionalProfile> | null = null
 let claimAttemptContext: ReturnType<typeof anonymousContext> | null = null
 
 async function claimResource(withIdentity = false) {
-  if (!selected.value || claiming.value) return
+  if (!selected.value || claiming.value || !unlockToken.value) return
   if (!localPreview && withIdentity) claimProfile = optionalProfile()
   const profile = claimProfile || Promise.resolve(null)
   const version = modalVersion
@@ -694,7 +757,7 @@ async function claimResource(withIdentity = false) {
   claimStatus.value = ''
   const resource = selected.value
   claimAttemptContext ||= anonymousContext()
-  const attemptContext = claimAttemptContext
+  const attemptContext = {...claimAttemptContext, unlock_token: unlockToken.value}
   const uid = String(creator.value?.uid || '')
   checks.value = null
   try {
@@ -731,6 +794,7 @@ async function claimResource(withIdentity = false) {
     }
   } catch (error) {
     if (version === modalVersion) {
+      if (error instanceof Error && error.message.includes('重新输入当前视频的口令')) resetUnlock()
       const kind = error && typeof error === 'object' ? (error as { type?: string }).type : ''
       track('claim_failed', resource.id, {reason: kind === 'not_logged_in' ? 'not_logged_in' : kind === 'user_denied' ? 'user_denied' : checks.value ? 'request_failed' : 'sdk_error'})
       claimStatus.value = kind === 'not_logged_in' ? '请先登录 B 站账号，返回后重新检测。'
@@ -881,6 +945,8 @@ let previousFocus: HTMLElement | null = null
 
 function openModal(resource: Resource) {
   claimProfile = null
+  resetUnlock()
+  phraseOpen.value = false
   claimAttemptContext = null
   recommendationClickContext = undefined
   modalVersion += 1
@@ -899,12 +965,23 @@ function openModal(resource: Resource) {
 }
 
 function closeModal() {
+  resetUnlock()
+  phraseOpen.value = false
   claimProfile = null
   claimAttemptContext = null
   recommendationClickContext = undefined
   modalVersion += 1;
   selected.value = null;
+  claim.value = null
+  checks.value = null
   previousFocus?.focus()
+}
+
+function openPhraseDialog() {
+  closeModal()
+  previousFocus = document.activeElement as HTMLElement | null
+  phraseOpen.value = true
+  void nextTick(() => dialog.value?.querySelector('textarea')?.focus())
 }
 
 function handleDialogKey(event: KeyboardEvent) {
@@ -914,7 +991,7 @@ function handleDialogKey(event: KeyboardEvent) {
   }
   const activeDialog = rankingOpen.value ? rankingDialog.value : dialog.value
   if (event.key !== 'Tab' || !activeDialog) return
-  const elements = Array.from(activeDialog.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input, select, [tabindex="0"]'))
+  const elements = Array.from(activeDialog.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input, textarea, select, [tabindex="0"]'))
   const first = elements[0], last = elements.at(-1)
   if (!first || !last) return
   if (event.shiftKey && (document.activeElement === first || document.activeElement === activeDialog)) {
@@ -945,10 +1022,11 @@ onMounted(() => {
   document.addEventListener('visibilitychange', recheckOnReturn)
   window.addEventListener('focus', recheckOnReturn)
 })
-watch([selected, rankingOpen], ([resource, showRanking]) => {
-  document.body.style.overflow = resource || showRanking ? 'hidden' : ''
+watch([selected, rankingOpen, phraseOpen], ([resource, showRanking, showPhrase]) => {
+  document.body.style.overflow = resource || showRanking || showPhrase ? 'hidden' : ''
 })
 onBeforeUnmount(() => {
+  resetUnlock()
   clearInterval(recommendationRefreshTimer)
   if (toastTimer) clearTimeout(toastTimer)
   modalVersion += 1
@@ -1006,7 +1084,7 @@ onBeforeUnmount(() => {
           :alt="`${creator.name}的头像`"/><span class="profile-details"><strong>{{ creator.name }}<span
           class="up-badge">UP 主</span></strong><small>{{ creator.signature }}</small></span></a>
       <span v-else class="creator-profile">作者资源库</span>
-      <nav aria-label="主导航"><a class="nav-active" href="#library">资源广场</a></nav>
+      <nav aria-label="主导航"><a class="nav-active" href="#library" @click="!creator && openPhraseDialog()">资源广场</a></nav>
       <button v-if="creator" class="button header-ranking" aria-haspopup="dialog" aria-controls="ranking-dialog"
               :aria-expanded="rankingOpen" @click="openRanking">热门领取榜
       </button>
@@ -1024,7 +1102,7 @@ onBeforeUnmount(() => {
         <div class="eyebrow"><span class="status-dot"></span> 作者公开资源</div>
         <h1><span class="headline-sticker">别找了！</span><span class="headline-outline">资源在这！</span></h1>
         <p>浏览视频与公开资源介绍。</p>
-        <div class="hero-actions"><a class="button primary" href="#library">
+        <div class="hero-actions"><a class="button primary" href="#library" @click="!creator && openPhraseDialog()">
           <svg class="icon">
             <use href="#i-gift"/>
           </svg>
@@ -1239,7 +1317,7 @@ onBeforeUnmount(() => {
         <p class="helper">按所选时间范围内的领取人数排序，同一访客领取同一视频只计一次。</p>
       </section>
     </div>
-    <div v-if="selected" class="modal-backdrop" @click.self="closeModal">
+    <div v-if="selected || phraseOpen" class="modal-backdrop" @click.self="closeModal">
       <section ref="dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"
                aria-describedby="modal-description" tabindex="-1" @keydown="handleDialogKey">
         <button class="icon-button modal-close" aria-label="关闭弹窗" @click="closeModal">
@@ -1247,14 +1325,19 @@ onBeforeUnmount(() => {
             <use href="#i-close"/>
           </svg>
         </button>
-        <div class="modal-head"><span class="modal-cover"><img v-if="selected.cover_url" @error="restoreOriginal" decoding="async" :src="selected.cover_url"
+        <div v-if="selected" class="modal-head"><span class="modal-cover"><img v-if="selected.cover_url" @error="restoreOriginal" decoding="async" :src="selected.cover_url"
                                                                referrerpolicy="no-referrer"
                                                                :alt="`${selected.title}封面`"/></span>
           <div><h2 id="modal-title">{{ selected.title }}</h2>
             <p id="modal-description">{{
-                localPreview ? '本地调试，已跳过三连检测' : '关注 UP 主，并点赞、投币、收藏当前视频后即可领取。'
+                !unlockToken && !claim ? '请先输入该视频的口令。' : localPreview ? '本地调试，已跳过三连检测' : '关注 UP 主，并点赞、投币、收藏当前视频后即可领取。'
               }}</p></div>
         </div>
+        <div v-else class="modal-head"><div><h2 id="modal-title">输入口令</h2>
+          <p id="modal-description">粘贴完整文案，自动获取对应资源。</p></div></div>
+        <ResourcePhraseDecoder v-if="!unlockToken && !(selected && claim)" :key="selected?.id" :video-id="selected?.id"
+                               @resolved="loadResolvedEntry" @copy="copyLink" />
+        <template v-if="selected && (unlockToken || claim)">
         <div class="go-actions">
           <button class="button" @click="goBilibili('video', selected.bvid)">
             <svg class="icon">
@@ -1367,6 +1450,7 @@ onBeforeUnmount(() => {
           <p v-if="!recommendationLoading[recommendationKey('claim', selected.id)] && !recommended('claim', selected.id).length && !recommendationErrors[recommendationKey('claim', selected.id)]"
              class="helper">暂无其他推荐资源</p>
         </section>
+        </template>
       </section>
     </div>
   </Teleport>

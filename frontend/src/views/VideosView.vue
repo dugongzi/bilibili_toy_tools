@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { request, createResourceLink, formatDuration, videoStatistics, displayStat, statLabels } from '../utils/api'
+import { request, createResourceLink, createResourcePhrase, formatDuration, videoStatistics, displayStat, statLabels } from '../utils/api'
 import { useRoute, useRouter } from 'vue-router'
 import { videoCategories, creators, videos, loading, loadError, refreshWorkData, loadWorkData, errorMessage, previewWorkVideo, importWorkVideo, syncWorkLatestVideos, updateWorkVideo, replaceWorkTasks, deleteWorkVideo } from '../utils/demo'
 import type { DemoVideo, ParsedDemoVideo, VideoTask } from '../utils/demo'
@@ -575,22 +575,22 @@ async function toggleVideoMenu(video: DemoVideo, event: MouseEvent) {
   menu.style.left = `${Math.max(8, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`
   menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - menu.offsetHeight - 8))}px`
 }
-async function copyResourceLink(video: DemoVideo) {
+async function copyResourceLink(video: DemoVideo, phrase = false) {
   closeVideoMenu()
   notice.value = ''
   await operate(async () => {
-    const { url } = await createResourceLink(video.id)
+    const text = phrase ? (await createResourcePhrase(video.id)).text : (await createResourceLink(video.id)).url
     let copied = false
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url)
+        await navigator.clipboard.writeText(text)
         copied = true
       }
     } catch { /* 尝试兼容复制方式 */ }
     if (!copied) {
       const field = document.createElement('textarea')
       const focused = document.activeElement as HTMLElement | null
-      field.value = url
+      field.value = text
       field.setAttribute('readonly', '')
       field.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0'
       document.body.appendChild(field)
@@ -602,7 +602,7 @@ async function copyResourceLink(video: DemoVideo) {
       finally { field.remove(); focused?.focus() }
     }
     if (!copied) throw new Error('复制失败，请检查浏览器剪贴板权限后重试。')
-    notice.value = '已复制该视频的加密资源页链接。链接可转发，来源标记不代表访问者身份。'
+    notice.value = phrase ? '已复制完整口令文案，用户可到简介资源页粘贴解析。口令可转发，不代表访问者身份。' : '已复制资源页链接，领取时还需输入该视频的口令。'
   })
 }
 function closeMenuOutside(event: MouseEvent) {
@@ -664,6 +664,7 @@ onBeforeUnmount(() => {
     <div id="work-video-menu" ref="videoMenu" popover="manual" class="video-menu" @click="closeVideoMenu">
       <template v-if="menuVideo">
         <button class="view-button" type="button" :disabled="busy || loading" @click="copyResourceLink(menuVideo)">复制链接</button>
+        <button class="view-button" type="button" :disabled="busy || loading" @click="copyResourceLink(menuVideo, true)">复制口令文案</button>
         <button class="view-button" type="button" :disabled="busy || loading" @click="selectedVideo = menuVideo">视频详情与任务</button>
         <button class="view-button" type="button" :disabled="busy || loading" @click="openEditor(menuVideo, 'tasks')">{{ menuVideo.matrixGroupId ? '配置共享任务' : '配置任务' }}</button>
         <button class="view-button" type="button" :disabled="busy || loading" @click="openEditor(menuVideo, 'info')">编辑视频</button>

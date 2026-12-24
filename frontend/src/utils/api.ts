@@ -36,6 +36,10 @@ export function createResourceLink(videoId: string) {
   return request<{ url: string }>(`/work/videos/${encodeURIComponent(videoId)}/resource-link`, 'POST')
 }
 
+export function createResourcePhrase(videoId: string) {
+  return request<{ text: string }>(`/work/videos/${encodeURIComponent(videoId)}/resource-phrase`, 'POST')
+}
+
 export interface SyncProgress {
   stage: 'start' | 'list_start' | 'list_done' | 'detail_start' | 'detail_done' | 'detail_failed' | 'write' | 'complete' | 'error'
   done: number
