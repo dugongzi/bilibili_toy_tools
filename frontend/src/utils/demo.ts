@@ -2,7 +2,7 @@ import { ref, watch } from 'vue'
 import { currentUser } from './auth'
 import { allRecords, ApiError, creatorProfile, request, saveRecord, streamSync, type SyncProgress, videoProfile, type VideoProfile, type CreatorProfile, type RecordModel } from './api'
 
-export type VideoTask = ({ id?: string; version?: number } & ({
+export type VideoTask = ({ id?: string; version?: number; skipTripleCheck?: boolean } & ({
   kind: 'qwen-office'; title: string; intro: string; instruction: string; skillName: string; skillDescription: string
 } | {
   kind: 'cloud-drive'; title: string; description: string; links: { label: string; url: string; code: string }[]
@@ -41,7 +41,7 @@ watch(() => currentUser.value.id, () => {
 }, { flush: 'sync' })
 
 function taskFromRecord(row: RecordModel): VideoTask {
-  const identity = { id: row.id, version: row.version, title: row.title! }
+  const identity = { skipTripleCheck: row.skip_triple_check ?? false, id: row.id, version: row.version, title: row.title! }
   return row.kind === 'qwen_office'
     ? { ...identity, kind: 'qwen-office', intro: row.intro!, instruction: row.instruction!, skillName: row.skillName!, skillDescription: row.skillDescription! }
     : { ...identity, kind: 'cloud-drive', description: row.description!, links: row.links!.map(link => ({ label: link.label, url: link.url, code: link.code })) }
@@ -120,7 +120,7 @@ export async function deleteWorkVideo(video: DemoVideo) {
 export async function replaceWorkTasks(video: DemoVideo, tasks: VideoTask[]) {
   const taskVersions = Object.fromEntries(video.tasks.map(task => [task.id!, task.version!]))
   const body = tasks.map((task, position) => task.kind === 'qwen-office'
-    ? { kind: 'qwen_office', title: task.title, intro: task.intro, instruction: task.instruction, skill_name: task.skillName, skill_description: task.skillDescription, position, links: [] }
-    : { kind: 'cloud_drive', title: task.title.trim() || '网盘资料', description: task.description, position, links: task.links.map((link, index) => ({ ...link, label: link.label.trim() || '下载地址', position: index })) })
+    ? { kind: 'qwen_office', skip_triple_check: !!task.skipTripleCheck, title: task.title, intro: task.intro, instruction: task.instruction, skill_name: task.skillName, skill_description: task.skillDescription, position, links: [] }
+    : { kind: 'cloud_drive', skip_triple_check: !!task.skipTripleCheck, title: task.title.trim() || '网盘资料', description: task.description, position, links: task.links.map((link, index) => ({ ...link, label: link.label.trim() || '下载地址', position: index })) })
   await request(`/work/videos/${video.id}/tasks`, 'PUT', { version: video.version, task_versions: taskVersions, tasks: body })
 }

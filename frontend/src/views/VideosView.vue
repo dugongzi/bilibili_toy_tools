@@ -697,6 +697,7 @@ onBeforeUnmount(() => {
               <p v-if="!draft.tasks.length" class="identity-note">暂无任务，可添加或保持为空。</p>
               <fieldset v-for="(task, taskIndex) in draft.tasks" :key="taskIndex" class="task-editor">
                 <legend>任务 {{ taskIndex + 1 }} · {{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</legend>
+                <label class="triple-option"><input v-model="task.skipTripleCheck" type="checkbox" role="switch" :disabled="batchSaving">跳过关注和三连检测</label>
                 <button class="danger-button remove-task" type="button" :disabled="batchSaving" @click="draft.tasks.splice(taskIndex, 1)">删除此任务</button>
                 <template v-if="task.kind === 'qwen-office'"><label>执行指引<textarea v-model="task.instruction" rows="4" :disabled="batchSaving"></textarea></label></template>
                 <template v-else>
@@ -928,6 +929,7 @@ onBeforeUnmount(() => {
               <p v-if="!draftTasks.length" class="identity-note">暂未配置任务。可添加任务，或保存为空以恢复待配置状态。</p>
               <fieldset v-for="(task, index) in draftTasks" :key="index" class="task-editor">
                 <legend>任务 {{ index + 1 }} · {{ task.kind === 'qwen-office' ? '千问办公 Skill' : '网盘分享' }}</legend>
+                <label class="triple-option"><input v-model="task.skipTripleCheck" type="checkbox" role="switch">跳过关注和三连检测</label>
                 <button class="danger-button remove-task" type="button" @click="draftTasks.splice(index, 1)">删除此任务</button>
                 <template v-if="task.kind === 'qwen-office'">
                   <label>执行指引<textarea v-model="task.instruction" rows="5" required></textarea></label>
@@ -1147,6 +1149,8 @@ tbody tr:last-child td { border-bottom: 0; }
 @media (max-width: 520px) { .detail-overview { grid-template-columns: minmax(0, 1fr); }.detail-modal .profile-cover { max-width: 300px; }.detail-section-heading { align-items: flex-start; }.detail-section-heading .primary-button { min-height: 34px; } }
 .danger-button { border: 0; border-radius: 6px; padding: 8px 10px; color: #3f9bb8; background: #f0fbff; font: inherit; font-size: 12px; cursor: pointer; }
 .task-editor, .link-editor { display: grid; min-width: 0; gap: 12px; margin: 0; padding: 14px; border: 1px solid #e8eaf0; border-radius: 8px; }
+.task-editor label.triple-option { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.triple-option input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: #087e83; }
 .task-editor legend, .link-editor legend { padding: 0 6px; font-size: 12px; }
 .link-editor { background: #f8f9fb; }
 .remove-task, .link-editor > button { justify-self: end; }

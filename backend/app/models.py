@@ -238,6 +238,7 @@ class VideoTask(Identity, Versioned, Base):
     video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('work_videos.id', ondelete='CASCADE'), index=True)
     kind: Mapped[str] = mapped_column(String(20))
     title: Mapped[str] = mapped_column(String(200))
+    skip_triple_check: Mapped[bool] = mapped_column(Boolean, default=False, server_default='false')
     intro: Mapped[str] = mapped_column(String(2000), default='')
     instruction: Mapped[str] = mapped_column(String(20000), default='')
     skill_name: Mapped[str] = mapped_column(String(200), default='')

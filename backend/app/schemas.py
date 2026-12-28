@@ -304,6 +304,7 @@ class LinkInput(Input):
 class TaskInput(Input):
     kind: Literal['qwen_office', 'cloud_drive']
     title: Name
+    skip_triple_check: bool = False
     intro: str = Field(default='', max_length=2000)
     instruction: str = Field(default='', max_length=20000)
     skill_name: str = Field(default='', max_length=200)
@@ -338,10 +339,14 @@ class PublicClaim(Input):
     is_author: bool = False
     uid: str = Field(pattern=r'^[1-9][0-9]{0,31}$')
     bvid: str = Field(pattern=r'^BV[a-zA-Z0-9]{10}$')
-    followed: Literal[True]
-    liked: Literal[True]
-    coined: Literal[True]
-    favorited: Literal[True]
+    followed: bool = Field(strict=True)
+    liked: bool = Field(strict=True)
+    coined: bool = Field(strict=True)
+    favorited: bool = Field(strict=True)
+
+    @property
+    def triple_completed(self) -> bool:
+        return self.liked and self.coined and self.favorited
 
 
 class DownloadClick(Input):

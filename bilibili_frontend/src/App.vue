@@ -597,7 +597,7 @@ watch(claimStatus, message => {
   claimStatus.value = ''
 }, {flush: 'sync'})
 watch(claim, value => {
-  if (value) showToast(value.local_preview ? '本地调试，已跳过三连检测' : '关注与三连检查已通过，领取成功')
+  if (value) showToast(value.local_preview ? '本地调试，已跳过三连检测' : '领取成功')
 })
 const claiming = ref(false)
 const downloading = ref<string | null>(null)
@@ -774,12 +774,7 @@ async function claimResource(withIdentity = false) {
     if (version !== modalVersion) return
     const {is_author, ...interactions} = eligibility
     checks.value = interactions
-    if (!Object.values(interactions).every(value => value === true)) {
-      track('claim_failed', resource.id, {reason: 'requirements_unmet'})
-      claimStatus.value = '请完成下方缺项，返回页面后重新检测。状态同步可能需要几秒。'
-      return
-    }
-    track('eligibility_pass', resource.id)
+    if (interactions.followed && interactions.liked && interactions.coined && interactions.favorited) track('eligibility_pass', resource.id)
     const identity = claimIdentity(is_author ? null : await profile, is_author)
     const recommendation = clickedRecommendation(recommendationClickContext, resource.id)
     if (version !== modalVersion) return
@@ -1349,7 +1344,7 @@ onBeforeUnmount(() => {
             {{ claiming ? '正在检测并领取…' : localPreview ? '领取资源' : '检测并领取 / 重新检测' }}
           </button>
         </div>
-        <div v-if="!claim && checks" class="prompt-panel">
+        <div v-if="!claim && checks && !claiming" class="prompt-panel">
           <ul>
             <li v-for="item in checklist" :key="item.label">{{ item.label }} · {{
                 item.done ? '已完成' : '待完成'

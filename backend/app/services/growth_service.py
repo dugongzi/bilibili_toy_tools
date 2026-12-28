@@ -186,7 +186,7 @@ async def record_claim(db, video, payload):
                                   channel=getattr(payload, 'channel', None), **attribution)
     if not hashed:
         return None, False
-    if inserted:
+    if inserted and payload.triple_completed:
         await db.execute(insert(TripleCredit).values(creator_id=video.creator_id, identity_hash=hashed,
             video_id=video.id, created_at=utcnow()).on_conflict_do_nothing())
     count = await db.scalar(select(func.count()).select_from(TripleCredit).where(

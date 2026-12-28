@@ -461,6 +461,31 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertIn('Content must remain available', response.text)
 
+    @patch('app.config.settings.analytics_secret', 'test-secret-at-least-32-characters')
+    async def test_partial_triple_claim_only_returns_enabled_tasks(self):
+        creator, video = await self.resource()
+        path = f'/api/public/videos/{video["id"]}/claim'
+        payload = {'uid': creator['uid'], 'bvid': video['bvid'], 'followed': True,
+                   'liked': False, 'coined': False, 'favorited': False, 'toy_open_id': 'visitor'}
+        self.assertEqual((await self.client.post(path, json=payload)).status_code, 422)
+        task = await self.client.post(f'/api/work/videos/{video["id"]}/tasks', json={
+            'kind': 'cloud_drive', 'title': 'Extra', 'skip_triple_check': True})
+        self.assertTrue(task.json()['skip_triple_check'])
+        payload.update(followed=False)
+        result = (await self.client.post(path, json=payload)).json()
+        self.assertEqual([t['title'] for t in result['tasks']], ['Extra'])
+        self.assertNotIn('skip_triple_check', result['tasks'][0])
+        self.assertFalse(result['triple_completed'])
+        self.assertEqual(result['triple_count'], 0)
+        payload.update(liked=True, coined=True, favorited=True)
+        partial = (await self.client.post(path, json=payload)).json()
+        self.assertEqual([t['title'] for t in partial['tasks']], ['Extra'])
+        self.assertTrue(partial['triple_completed'])
+        payload.update(followed=True)
+        full = (await self.client.post(path, json=payload)).json()
+        self.assertEqual(full['triple_count'], 1)
+        self.assertEqual({t['title'] for t in full['tasks']}, {'File', 'Extra'})
+
     async def test_debug_claim_funnel_and_access_boundaries(self):
         import httpx
         from app.main import app

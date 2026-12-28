@@ -1654,16 +1654,27 @@ async def preview_claim(video_id: UUID, request: Request, actor: Actor, db: DB, 
         analytics_context=growth_service.claim_context(video, payload, source='test'))
 
 
-async def claim_video_tasks(video, db, local_preview=False, analytics_allowed=None, analytics_context=None):
+async def claim_video_tasks(video, db, local_preview=False, analytics_allowed=None, analytics_context=None, *, payload=None):
     if analytics_allowed is None:
         analytics_allowed = not local_preview
     config, _ = await read_qwen_config(db, video.user_id)
     rows = (await db.scalars(select(VideoTask).where(VideoTask.video_id == video.id).order_by(VideoTask.position, VideoTask.id))).all()
+    triple_completed = not local_preview and (payload is None or payload.triple_completed)
+    restricted = payload is not None and not (payload.followed and triple_completed)
+    if restricted:
+        rows = [row for row in rows if row.skip_triple_check]
+        if not rows:
+            raise HTTPException(422, '请完成下方缺项，返回页面后重新检测。状态同步可能需要几秒。')
+    triple_count, identity_available = await growth_service.record_claim(db, video, payload) if payload else (None, False)
     two_step_unlock = config['enabled'] and config['two_step_unlock']
+    if restricted and not any(row.kind == 'qwen_office' for row in rows):
+        two_step_unlock = False
     items = []
     for row in rows:
         if row.kind == 'cloud_drive':
-            items.append(encode(row))
+            item = encode(row)
+            item.pop('skip_triple_check', None)
+            items.append(item)
         elif not two_step_unlock:
             items.append(skill_service.build_claim(row, db, analytics_allowed=analytics_allowed, analytics_context=analytics_context))
         else:
@@ -1679,7 +1690,7 @@ async def claim_video_tasks(video, db, local_preview=False, analytics_allowed=No
     qwen_tasks = [row for row in rows if row.kind == 'qwen_office']
     receipt, expires = skill_service.build_receipt(video, qwen_tasks, analytics_context=analytics_context) if two_step_unlock and qwen_tasks and analytics_allowed else ('', None)
     await db.commit()
-    return {'local_preview': local_preview, 'triple_completed': not local_preview, 'triple_count': None, 'identity_available': False, 'tasks': items, 'download_url': download_url,
+    return {'local_preview': local_preview, 'triple_completed': triple_completed, 'triple_count': triple_count, 'identity_available': identity_available, 'tasks': items, 'download_url': download_url,
             'download_url_macos': download_url_macos, 'two_step_unlock': two_step_unlock,
             'claim_token': receipt, 'claim_expires_at': expires, 'claim_id': (analytics_context or {}).get('claim_id')}
 
@@ -1701,9 +1712,8 @@ async def public_claim(video_id: UUID, payload: PublicClaim, db: DB):
     resource_phrase_service.require_unlock(video_id, payload.unlock_token)
     # SDK 检查由客户端上报，服务端没有独立验证 B 站用户互动的凭据。
     payload.event_id = payload.event_id or uuid4()
-    triple_count, identity_available = await growth_service.record_claim(db, video, payload)
-    result = await claim_video_tasks(video, db, analytics_context=growth_service.claim_context(video, payload))
-    return {**result, 'triple_count': triple_count, 'identity_available': identity_available, 'claim_id': str(payload.event_id)}
+    return await claim_video_tasks(video, db, payload=payload,
+                                   analytics_context=growth_service.claim_context(video, payload))
 
 
 @router.post('/api/public/videos/{video_id}/tasks/{identity}/download-click')

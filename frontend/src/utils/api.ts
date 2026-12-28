@@ -191,7 +191,7 @@ export interface RecordModel extends Partial<CreatorProfile>, Partial<VideoProfi
   id: string; version: number; name?: string; uid?: string; followers?: number; associated_count?: number;
   creatorId?: string; bvid?: string; title?: string; category?: string; views?: number; likes?: number;
   matrix_group_id?: string | null; toy_url?: string | null; publishedAt?: string; categoryIds?: string[]; createdBy?: string; createdByName?: string;
-  updatedByName?: string; createdAt?: string; updatedAt?: string; kind?: string; intro?: string;
+  updatedByName?: string; createdAt?: string; updatedAt?: string; kind?: string; skip_triple_check?: boolean; intro?: string;
   instruction?: string; skillName?: string; skillDescription?: string; description?: string;
   position?: number; links?: { label: string; url: string; code: string; position: number }[];
 }
